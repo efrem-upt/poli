@@ -156,7 +156,7 @@ export function NotificationBell({ userId, invitationCount }: { userId: string; 
 
   const due = useMemo(() => {
     if (!feed) return [];
-    return [...feed.upcoming, ...feed.requests].flatMap((notice) => {
+    return [...feed.upcoming, ...feed.changes, ...feed.requests].flatMap((notice) => {
       const key = alertKey(notice, now);
       return key ? [{ notice, key }] : [];
     });
@@ -168,7 +168,7 @@ export function NotificationBell({ userId, invitationCount }: { userId: string; 
   // contact can then ring again, and previous weeks' occurrences leave storage.
   useEffect(() => {
     if (!feed) return;
-    const active = new Set([...feed.requests, ...feed.upcoming].flatMap(historyKeys));
+    const active = new Set([...feed.requests, ...feed.changes, ...feed.upcoming].flatMap(historyKeys));
     function keepActive(keys: Set<string>) {
       const kept = new Set([...keys].filter((key) => active.has(key)));
       return kept.size === keys.size ? keys : kept;
@@ -256,6 +256,7 @@ export function NotificationBell({ userId, invitationCount }: { userId: string; 
   };
 
   const requests = feed?.requests.filter((r) => r.expiresAt === null || r.expiresAt > now) ?? [];
+  const changes = feed?.changes.filter((r) => r.expiresAt > now) ?? [];
   const upcoming = feed?.upcoming.filter((r) => r.expiresAt > now) ?? [];
   const deviceOn = enabled && permission === "granted";
   const close = () => setOpen(false);
@@ -285,11 +286,15 @@ export function NotificationBell({ userId, invitationCount }: { userId: string; 
               <h3 className="bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700">{t.requests}</h3>
               <ul className="divide-y divide-slate-100">{requests.map((notice) => <NoticeRow key={notice.id} notice={notice} now={now} onClose={close} />)}</ul>
             </section>}
+            {changes.length > 0 && <section>
+              <h3 className="bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-700">{t.professors}</h3>
+              <ul className="divide-y divide-slate-100">{changes.map((notice) => <NoticeRow key={notice.id} notice={notice} now={now} onClose={close} />)}</ul>
+            </section>}
             {upcoming.length > 0 && <section>
               <div className="bg-slate-50 px-4 py-2"><h3 className="text-xs font-semibold text-slate-700">{t.upcoming}</h3><p className="text-xs text-slate-600">{t.horizon}</p></div>
               <ul className="divide-y divide-slate-100">{upcoming.map((notice) => <NoticeRow key={notice.id} notice={notice} now={now} onClose={close} />)}</ul>
             </section>}
-            {feed && !error && !upcoming.length && !requests.length && <div className="px-4 py-5">
+            {feed && !error && !upcoming.length && !requests.length && !changes.length && <div className="px-4 py-5">
               <p className="font-medium">{t.empty}</p><p className="mt-1 text-xs text-slate-600">{feed.tip}</p>
             </div>}
             <footer className="space-y-2 border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">

@@ -14,6 +14,7 @@ import { onboarding } from "./onboarding";
 import { settings } from "./settings";
 import { sponsored } from "./sponsored";
 import { study } from "./study";
+import { teaching } from "./teaching";
 import { timetableSettings } from "./timetable-settings";
 
 /**
@@ -42,6 +43,7 @@ export const messages = {
     settings: settings.en,
     sponsored: sponsored.en,
     study: study.en,
+    teaching: teaching.en,
     timetableSettings: timetableSettings.en,
   },
   ro: {
@@ -61,6 +63,7 @@ export const messages = {
     settings: settings.ro,
     sponsored: sponsored.ro,
     study: study.ro,
+    teaching: teaching.ro,
     timetableSettings: timetableSettings.ro,
   },
 };

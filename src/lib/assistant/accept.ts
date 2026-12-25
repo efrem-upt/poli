@@ -9,6 +9,7 @@ import { queueGoogleSync } from "../google-worker";
 import { dayName, formatDate, weekday } from "../time";
 import { parsePreview, type StoredPreview } from "./choices";
 import { latestMessage, sameSource } from "./preview";
+import { weeksNote } from "./toolkit";
 import { runTool, type ToolContext } from "./tools";
 
 export type AcceptResult = { ok: true; reply: string; changed: boolean } | { ok: false; status: number; error: string };
@@ -30,7 +31,8 @@ function confirmation(preview: StoredPreview, result: Any, locale: Locale): stri
       ? t.added(String(result.added), locale === "ro" ? whenRo(preview) : String(result.when))
       : t.moved(String(result.moved), locale === "ro" ? whenRo(preview) : String(result.to));
   const overlaps = Array.isArray(result.overlaps) ? (result.overlaps as Any[]).map((e) => `${e.title} (${e.start}–${e.end})`) : [];
-  return overlaps.length ? main + t.overlaps(overlaps.join(", ")) : main;
+  const weeks = weeksNote(result, locale);
+  return (overlaps.length ? main + t.overlaps(overlaps.join(", ")) : main) + (weeks ? ` ${weeks}` : "");
 }
 
 /**
@@ -64,7 +66,9 @@ export function acceptPreview(user: User, messageId: number, locale: Locale = "e
     // Re-read the source and conflicts under the same SQLite write lock as the save.
     const ctx: ToolContext = { user, location: null, changed: false, locale };
     const { tool, args } = preview.change;
-    runTool(tool, { ...args, confirmed: false }, ctx);
+    const checked = runTool(tool, { ...args, confirmed: false }, ctx) as { set_by_professor?: string };
+    // A professor moved or cancelled this session after the preview was shown.
+    if (checked.set_by_professor) return { ok: false, status: 409, error: assistant[locale].professor.set(checked.set_by_professor) };
     const fresh = ctx.preview;
     if (!fresh || !sameSource(preview, fresh) || fresh.date !== preview.date || fresh.start !== preview.start || fresh.end !== preview.end) {
       return { ok: false, status: 409, error: t.outOfDate };

@@ -86,6 +86,7 @@ export function WeekLabs({ user, date, locale }: { user: User; date: string; loc
                             <MakeupButton course={e.title} kind={e.kind} />
                           </>
                         )}
+                        {e.setByProfessor && <span className="block font-medium text-brand-700">{messagesFor(locale).calendar.event.setBy(e.setByProfessor)}</span>}
                         {/* Held every other week, and the timetable does not say which. */}
                         {e.note?.includes(alternating) && <span className="block text-amber-800">{capitalize(alternating)}</span>}
                       </span>
@@ -107,7 +108,7 @@ export function WeekLabs({ user, date, locale }: { user: User; date: string; loc
                     <span className="min-w-0">
                       <span className="font-medium text-slate-700">{shortName(e)}</span> {kindLabel(e.kind, locale)}
                       <span className="block text-xs">
-                        {[describeWeeks(e.weeks, locale), e.next ? t.next(shortDate(e.next)) : t.finished].filter(Boolean).join(" · ")}
+                        {[e.changedByProfessor ? labs.changedByProfessor : describeWeeks(e.weeks, locale), e.next ? t.next(shortDate(e.next)) : t.finished].filter(Boolean).join(" · ")}
                       </span>
                     </span>
                   </li>

@@ -9,11 +9,11 @@ import { attendance as attendanceText } from "@/i18n/messages/attendance";
 import { attendanceActivityId } from "../kinds";
 import { searchGlossary } from "../glossary";
 import { makeupSessions, practicalsInWeek } from "../labs";
-import { currentSemester, eventsBetween } from "../schedule";
+import { currentSemester, eventsBetween, studentWeek } from "../schedule";
 import { semesterOverview } from "../semester-overview";
 import { clearStudyPlan, proposeStudyPlan, saveStudyPlan, studyBlocks } from "../study-plan";
 import { DAY_NAMES, addDays, describeWeeks, formatMinutes, nowLocal, weekday } from "../time";
-import { brief, dated, fold, isDate, num, parseClock, span, str, type AssistantTool } from "./toolkit";
+import { brief, dated, fold, isDate, num, parseClock, professorWeeks, span, str, weekSet, type AssistantTool } from "./toolkit";
 
 /** Tools about studying: which labs run this week, making up a missed lab, the exam study plan, attendance. */
 
@@ -25,7 +25,7 @@ export const STUDY_TOOLS: AssistantTool[] = [
   {
     name: "labs_this_week",
     description:
-      "Which of the student's labs, seminars and projects take place in a given week, and which do NOT (labs often run only in odd or even weeks, or only in the first or second half of the semester). Also says the teaching-week number, whether it is odd or even, and whether it is a holiday or exam-session week. Use it for \"do I have lab this week?\", \"is this an odd or even week?\", \"do I have the physics lab next week?\". Never work parity out yourself.",
+      "Which of the student's labs, seminars and projects take place in a given week, and which do NOT (labs often run only in odd or even weeks, or only in the first or second half of the semester). Also says the teaching-week number, whether it is odd or even, and whether it is a holiday or exam-session week. Use it for \"do I have lab this week?\", \"is this an odd or even week?\", \"do I have the physics lab next week?\". Never work parity out yourself. An activity with weeks_set_by_professor has dates its professor moved or cancelled, which override its usual time: say so.",
     input_schema: {
       type: "object",
       properties: {
@@ -43,6 +43,14 @@ export const STUDY_TOOLS: AssistantTool[] = [
       const wanted = (title: string, abbr: string | null) => !course || [fold(title), fold(abbr ?? "")].some((n) => n && (n.includes(fold(course)) || fold(course).includes(n)));
       const running = week.running.filter((e) => wanted(e.title, e.abbr));
       const skipped = week.skipped.filter((e) => wanted(e.title, e.abbr));
+      // A session the professor cancelled or moved away looks like a skipped week otherwise.
+      const semester = currentSemester();
+      const mine = semester && skipped.length ? studentWeek(user, semester) : [];
+      const setFor = (entryId: number) => {
+        const entry = mine.find((e) => e.entryId === entryId);
+        const set = entry ? professorWeeks(user.id, entry).map(weekSet) : [];
+        return set.length ? { weeks_set_by_professor: set } : {};
+      };
       return {
         week: `${week.monday} to ${week.sunday}`,
         teaching_week: week.week,
@@ -56,6 +64,7 @@ export const STUDY_TOOLS: AssistantTool[] = [
           usually: `${DAY_NAMES[e.day]} ${span(e.startMin, e.endMin)}`,
           runs: describeWeeks(e.weeks) ?? "every week",
           next_on: e.next ? dated(e.next) : "finished for this semester",
+          ...setFor(e.entryId),
         })),
         lab_slot_not_chosen: week.unchosen.length ? week.unchosen.map((c) => c.name) : undefined,
         note: !user.groupId
@@ -232,7 +241,7 @@ export const STUDY_TOOLS: AssistantTool[] = [
       properties: {
         date: { type: "string", format: "date", description: "The day it took place, YYYY-MM-DD." },
         course: { type: "string", description: "Course or event title, or its acronym." },
-        kind: { type: "string", enum: ["course", "seminar", "lab", "project", "other", "exam", "personal"] },
+        kind: { type: "string", enum: ["course", "seminar", "lab", "project", "other", "exam", "test", "personal"] },
         start: { type: "string", description: "Its start time HH:MM, to tell two apart." },
         status: { type: "string", enum: ["attended", "missed", "clear"] },
         all_that_day: { type: "boolean", description: "Mark every class of that day; only when the student said so (\"I was at everything today\")." },
@@ -251,7 +260,8 @@ export const STUDY_TOOLS: AssistantTool[] = [
       let hits = day.filter(
         (e) =>
           (!q || [fold(e.title), fold(e.abbr ?? "")].some((n) => n && (n === q || n.includes(q) || (q.length > 3 && q.includes(n) && n.length > 2)))) &&
-          (!kind || e.kind === kind) &&
+          // "exam" also finds a professor's test: students use the two words for the same thing.
+          (!kind || e.kind === kind || (kind === "exam" && e.type === "exam")) &&
           (start === undefined || e.startMin === start),
       );
       if (input.all_that_day === true) hits = day.filter((e) => e.type === "class");
@@ -270,7 +280,7 @@ export const STUDY_TOOLS: AssistantTool[] = [
   },
   {
     name: "exam_reminders",
-    description: "The student's bell: upcoming exam countdowns, rooms, directions, preparation tips and the daily tip.",
+    description: "The student's bell: upcoming exam and test countdowns, rooms, directions, preparation tips and the daily tip.",
     input_schema: { type: "object", properties: {} },
     run(_input, { user, locale }) {
       const lang = locale ?? user.locale ?? "en";

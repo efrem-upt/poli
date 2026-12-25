@@ -8,9 +8,11 @@ const timeAndPlace = {
   date, start: clock, end: clock.nullable(), room: label.nullable(), building: label.nullable(), approximate: z.boolean().optional(),
 };
 const move = z.object({ occurrence: z.string().max(80), scope: z.enum(["once", "series", "choose"]) });
-const event = z.object({ ...timeAndPlace, title: label, kind: label, campus_room: label.optional(), move: move.optional() });
+// Optional, so cards stored before professors could set things still parse.
+const professor = { assessment_title: label.optional(), only_this_student: z.boolean().optional() };
+const event = z.object({ ...timeAndPlace, ...professor, title: label, kind: label, campus_room: label.optional(), move: move.optional(), set_by_professor: label.optional() });
 const proposed = z.object({ date: date.optional(), start: clock.optional(), end: clock.optional() });
-const exam = z.object({ ...timeAndPlace, course: label, for: label.nullable(), teacher: label.nullable() });
+const exam = z.object({ ...timeAndPlace, ...professor, course: label, for: label.nullable(), teacher: label.nullable(), kind: z.enum(["exam", "test"]).optional() });
 const slot = z.object({ date, start: clock, end: clock, minutes: z.number().int().positive() });
 
 const MAX_ROWS = 40;

@@ -94,6 +94,9 @@ const en = {
     delete: "Delete event",
     deleteAll: "Delete event (all weeks)",
     saveFailed: "The change could not be saved.",
+    setBy: (name: string) => `Set by ${name}`,
+    setByProfessor: (name: string) => `Set by ${name}. It can’t be moved or hidden.`,
+    onlyForYou: "It is for you only.",
   },
   personal: {
     title: "Add a personal event",
@@ -237,6 +240,9 @@ const ro: typeof en = {
     delete: "Șterge evenimentul",
     deleteAll: "Șterge evenimentul (toate săptămânile)",
     saveFailed: "Modificarea nu a putut fi salvată.",
+    setBy: (name: string) => `Stabilit de ${name}`,
+    setByProfessor: (name: string) => `Stabilit de ${name}. Nu se poate muta sau ascunde.`,
+    onlyForYou: "Este doar pentru tine.",
   },
   personal: {
     title: "Adaugă un eveniment personal",

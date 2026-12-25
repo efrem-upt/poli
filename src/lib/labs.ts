@@ -4,6 +4,7 @@ import { getDb } from "@/db";
 import { entries, entryGroups, groups, specializations, type EntryKind } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import type { User } from "./auth";
+import { changesBySession, sessionKey, teachingRows } from "./class-changes";
 import { holidaysBetween, isPublicHoliday, type PublicHoliday } from "./holidays";
 import {
   courseChoices,
@@ -12,6 +13,8 @@ import {
   groupWeek,
   occurrenceMoves,
   overlaps,
+  professorChanges,
+  replacedKey,
   studentWeek,
   teachingWeek,
   type CalEvent,
@@ -82,6 +85,8 @@ export interface SkippedActivity {
   weeks: string;
   /** The next date it does take place on, or null if it has finished for the semester. */
   next: string | null;
+  /** A professor cancelled this week's session, or moved it to another week. */
+  changedByProfessor: boolean;
 }
 
 export interface PracticalWeek extends WeekInfo {
@@ -94,10 +99,14 @@ export interface PracticalWeek extends WeekInfo {
   unchosen: Array<{ courseId: number; name: string; abbr: string | null }>;
 }
 
-/** The next date on or after `from` on which a weekly entry takes place, within the semester. */
+/**
+ * The next date on or after `from` on which a weekly entry takes place, within the semester.
+ * `professor` holds the weeks (by Monday) a professor moved, or cancelled (null).
+ */
 export function nextOccurrence(
   e: Pick<WeekEntry, "day" | "weeks">, semester: Semester, from: string,
   moves: Array<{ date: string; newDate: string }> = [],
+  professor: ReadonlyMap<string, string | null> = new Map(),
 ): string | null {
   const dated = isDatedMeeting(e.weeks);
   const mondays = dated ? [mondayOf(e.weeks)] : semester.weeks;
@@ -105,8 +114,9 @@ export function nextOccurrence(
   for (const [i, monday] of mondays.entries()) {
     const original = addDays(monday, e.day - 1);
     if (!dated && (original < semester.startDate || original > semester.endDate || !occursInWeek(e.weeks, i + 1, monday))) continue;
-    const date = moves.find((move) => move.date === original)?.newDate ?? original;
-    if (date >= from && (!next || date < next) && !isPublicHoliday(date)) next = date;
+    const set = professor.get(monday);
+    const date = set !== undefined ? set : moves.find((move) => move.date === original)?.newDate ?? original;
+    if (date && date >= from && (!next || date < next) && !isPublicHoliday(date)) next = date;
   }
   return next;
 }
@@ -132,6 +142,12 @@ export function practicalsInWeek(
   const runningIds = new Set(running.map((e) => e.entryId));
   const after = addDays(info.sunday, 1);
   const moves = [...occurrenceMoves(user.id).values()];
+  const changed = professorChanges(user, semester);
+  // The weeks a professor changed, each with the date the class moved to (null when cancelled).
+  const professorWeeks = (entryId: number) => new Map<string, string | null>([
+    ...[...changed.replaced].map((key) => key.split("|")).filter(([id]) => +id === entryId).map(([, monday]) => [monday, null] as const),
+    ...changed.moved.filter((m) => m.entry.id === entryId).map((m) => [mondayOf(m.change.date), m.change.newDate] as const),
+  ]);
   const skipped = studentWeek(user, semester)
     .filter((e) => wanted.has(e.kind) && !runningIds.has(e.entryId))
     .map((e) => ({
@@ -144,7 +160,8 @@ export function practicalsInWeek(
       endMin: e.endMin,
       room: e.room,
       weeks: e.weeks,
-      next: nextOccurrence(e, semester, after, moves.filter((move) => move.entryId === e.entryId)),
+      next: nextOccurrence(e, semester, after, moves.filter((move) => move.entryId === e.entryId), professorWeeks(e.entryId)),
+      changedByProfessor: changed.replaced.has(replacedKey(e.entryId, info.monday)),
     }));
   const unchosen = courseChoices(user, semester)
     .filter((c) => needsSlot(c) && c.slots.some((s) => wanted.has(s.kind)))
@@ -209,7 +226,7 @@ export function makeupSessions(
   if (distinct.size > 1) {
     return { ok: false, reason: "ambiguous", candidates: [...distinct.values()].map((e) => ({ title: e.title, abbr: e.abbr, kind: e.kind })) };
   }
-  const [{ courseId, kind, title, abbr }] = mine;
+  const [{ courseId, courseKey, kind, title, abbr }] = mine;
   const mineIds = new Set(mine.map((e) => e.entryId));
   const sameActivity = (e: CalEvent) => e.type === "class" && e.courseId === courseId && e.kind === kind;
   if (query.missedOn) {
@@ -256,32 +273,60 @@ export function makeupSessions(
   const occursOn = (e: { day: number; weeks: string }, date: string) =>
     e.day === weekday(date) && occursInWeek(e.weeks, date >= semester.startDate && date <= semester.endDate ? teachingWeek(semester, date) : null, mondayOf(date));
 
-  const sessions: MakeupSession[] = [];
   const own = myEvents.filter(sameActivity).map(({ date, startMin, endMin, room }) => ({ date, startMin, endMin, room }));
+  // What professors set for whole groups: such a session is no longer where the timetable says.
+  const changes = changesBySession(teachingRows([...new Set(attendees.map((a) => a.group.id))], null).changes
+    .filter((c) => c.courseKey === courseKey && c.kind === kind));
+  // An entry shared by the student's own group is their own session listed twice (slot options).
+  const elsewhere = others.filter((e) => !byEntry.get(e.id)?.some((a) => a.group.id === user.groupId));
+
+  const found = new Map<string, MakeupSession>();
+  const offer = (e: (typeof others)[number], date: string, time: { startMin: number; endMin: number; room: string | null }, who: typeof attendees) => {
+    if (date === now.date && time.startMin <= now.minutes) return;
+    const names = who.map((a) => [a.spec.code ?? a.spec.name, a.group.series, a.group.name].filter(Boolean).join(" · "));
+    const sameYear = who.some((a) => a.spec.id === user.specializationId && a.group.year === user.year);
+    // A session moved by exactly a week lands on the other groups' regular one.
+    const key = `${e.id}|${date}|${time.startMin}`;
+    const listed = found.get(key);
+    if (listed) {
+      listed.groups = [...new Set([...listed.groups, ...names])];
+      listed.sameYear ||= sameYear;
+      return;
+    }
+    found.set(key, {
+      entryId: e.id,
+      date,
+      startMin: time.startMin,
+      endMin: time.endMin,
+      room: time.room,
+      teacher: e.teacher,
+      groups: names,
+      sameYear,
+      clashes: myEvents
+        .filter((m) => m.date === date && overlaps(m, time))
+        .map((m) => ({ title: m.title, kind: m.kind, startMin: m.startMin, endMin: m.endMin })),
+    });
+  };
+
   for (let date = from; date <= query.to; date = addDays(date, 1)) {
     if (isPublicHoliday(date)) continue;
-    for (const e of others) {
+    for (const e of elsewhere) {
       if (!occursOn(e, date)) continue;
-      if (date === now.date && e.startMin <= now.minutes) continue;
       const who = byEntry.get(e.id) ?? [];
-      // An entry shared by the student's own group is their own session listed twice (slot options).
-      if (who.some((a) => a.group.id === user.groupId)) continue;
-      sessions.push({
-        entryId: e.id,
-        date,
-        startMin: e.startMin,
-        endMin: e.endMin,
-        room: e.room,
-        teacher: e.teacher,
-        groups: who.map((a) => [a.spec.code ?? a.spec.name, a.group.series, a.group.name].filter(Boolean).join(" · ")),
-        sameYear: who.some((a) => a.spec.id === user.specializationId && a.group.year === user.year),
-        clashes: myEvents
-          .filter((m) => m.date === date && overlaps(m, e))
-          .map((m) => ({ title: m.title, kind: m.kind, startMin: m.startMin, endMin: m.endMin })),
-      });
+      const held = who.filter((a) => !changes.has(sessionKey({ courseKey, groupId: a.group.id, kind, date, startMin: e.startMin })));
+      if (held.length || !who.length) offer(e, date, e, held);
     }
   }
-  sessions.sort(
+  // A moved session can be made up where it went.
+  for (const change of changes.values()) {
+    if (change.cancelled || change.newDate < from || change.newDate > query.to) continue;
+    for (const e of elsewhere) {
+      if (e.startMin !== change.startMin || !occursOn(e, change.date)) continue;
+      const moved = byEntry.get(e.id)?.filter((a) => a.group.id === change.groupId) ?? [];
+      if (moved.length) offer(e, change.newDate, { startMin: change.newStartMin, endMin: change.newEndMin, room: change.room ?? e.room }, moved);
+    }
+  }
+  const sessions = [...found.values()].sort(
     (a, b) =>
       Number(a.clashes.length > 0) - Number(b.clashes.length > 0) ||
       a.date.localeCompare(b.date) ||

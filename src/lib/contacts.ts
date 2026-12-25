@@ -25,6 +25,8 @@ export function invitationFailure(error: unknown, locale: Locale = "en") {
 }
 
 const person = { id: users.id, name: users.name, email: users.email };
+/** Professor accounts are not students: nobody finds, invites or counts them as contacts. */
+export const studentAccount = ne(users.role, "professor");
 
 /** Left joins keep students with incomplete study profiles in name searches and contact lists. */
 export function contactProfiles<T extends SelectedFields>(extra: T) {
@@ -40,7 +42,7 @@ export function contactProfiles<T extends SelectedFields>(extra: T) {
 }
 
 export function findPerson(email: string) {
-  return getDb().select(person).from(users).where(eq(users.email, normalizeEmail(email))).get();
+  return getDb().select(person).from(users).where(and(eq(users.email, normalizeEmail(email)), studentAccount)).get();
 }
 
 /** Use the same address format that registration accepts. */
@@ -66,7 +68,7 @@ function between(a: string, b: string) {
 export function contactList(userId: string) {
   return contactProfiles({ email: users.email, accepted: contacts.accepted, requestedBy: contacts.requestedBy })
     .innerJoin(contacts, otherUser(userId))
-    .where(involving(userId)).orderBy(sql`fold_name(${users.name})`, asc(users.id)).all();
+    .where(and(involving(userId), studentAccount)).orderBy(sql`fold_name(${users.name})`, asc(users.id)).all();
 }
 
 /** The calendar profiles this viewer is allowed to look up. */
@@ -77,14 +79,14 @@ export function acceptedScheduleContacts(viewerId: string, ids?: string[]) {
     specializationId: users.specializationId, year: users.year, shareActivityDetails: users.shareActivityDetails,
     sharePrivateDetails: users.sharePrivateDetails,
   }).from(contacts).innerJoin(users, otherUser(viewerId))
-    .where(and(involving(viewerId), eq(contacts.accepted, true), ids ? inArray(users.id, ids) : undefined)).all();
+    .where(and(involving(viewerId), eq(contacts.accepted, true), studentAccount, ids ? inArray(users.id, ids) : undefined)).all();
 }
 
 export type ScheduleContact = ReturnType<typeof acceptedScheduleContacts>[number];
 
 export function incomingContactCount(userId: string) {
-  return getDb().select({ n: count() }).from(contacts)
-    .where(and(involving(userId), eq(contacts.accepted, false), ne(contacts.requestedBy, userId))).get()!.n;
+  return getDb().select({ n: count() }).from(contacts).innerJoin(users, otherUser(userId))
+    .where(and(involving(userId), eq(contacts.accepted, false), ne(contacts.requestedBy, userId), studentAccount)).get()!.n;
 }
 
 export function inviteContact(userId: string, email: string) {
@@ -97,7 +99,7 @@ export function inviteContactById(userId: string, recipientId: string) {
   if (recipientId === userId) throw new InvitationError("notYourself");
   if (typeof recipientId !== "string") throw new InvitationError("accountGone");
   getDb().transaction((tx) => {
-    if (!tx.select({ id: users.id }).from(users).where(eq(users.id, recipientId)).get()) {
+    if (!tx.select({ id: users.id }).from(users).where(and(eq(users.id, recipientId), studentAccount)).get()) {
       throw new InvitationError("accountGone");
     }
     tx.insert(contacts).values({ ...pair(userId, recipientId), requestedBy: userId })

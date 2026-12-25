@@ -1,11 +1,17 @@
 import "server-only";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { getDb } from "@/db";
+import { courseEvents } from "@/db/schema";
+import { assistant } from "@/i18n/messages/assistant";
+import { common } from "@/i18n/messages/common";
+import { changesBySession, teachingRows, type ClassChange } from "../class-changes";
 import type { ChecklistEdit } from "../guide-checklist";
 import type { Locale } from "@/i18n/config";
 import type { User } from "../auth";
 import type { LatLng } from "../directions";
-import type { CalEvent } from "../schedule";
-import { DAY_NAMES, addDays, formatMinutes, weekday } from "../time";
+import type { CalEvent, WeekEntry } from "../schedule";
+import { DAY_NAMES, addDays, capitalize, formatDate, formatMinutes, nowLocal, weekday } from "../time";
 import type { AssistantChoice, AssistantLink, StoredPreview } from "./choices";
 import type { ReplyCard } from "./reply-card";
 
@@ -82,7 +88,7 @@ export function modelText(value: string, limit = 254): string {
 }
 
 const textLimits: Record<string, number> = {
-  name: 80, title: 120, location: 120, room: 120,
+  name: 80, title: 120, location: 120, room: 120, assessment_title: 120, set_by_professor: 80,
   note: 1024, hint: 1024, details: 1024, why: 1024,
   link: 8192, maps_url: 8192, subscription_link: 8192,
 };
@@ -105,11 +111,52 @@ export function canMovePersonalInChat(interval: NonNullable<CalEvent["personalEd
     || (interval.endMin === 0 && interval.endDate === addDays(interval.date, 1)));
 }
 
+/** What a professor has set, from today on, for one weekly class of the student. */
+export function professorWeeks(userId: string, e: WeekEntry): ClassChange[] {
+  const today = nowLocal().date;
+  return [...changesBySession(teachingRows([e.groupId], userId).changes).values()]
+    .filter((c) => c.courseKey === e.courseKey && c.kind === e.kind && c.startMin === e.officialStartMin && weekday(c.date) === e.officialDay
+      && (c.date >= today || (!c.cancelled && c.newDate >= today)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** How the model is told about one of those dates. */
+export const weekSet = (c: ClassChange) => ({
+  date: c.date,
+  weekday: DAY_NAMES[weekday(c.date)],
+  by: c.professor ?? "the professor",
+  ...(c.cancelled ? { cancelled: true } : {
+    new_date: c.newDate, new_weekday: DAY_NAMES[weekday(c.newDate)], new_start: formatMinutes(c.newStartMin), new_end: formatMinutes(c.newEndMin),
+    ...(c.room ? { new_room: c.room } : {}),
+  }),
+});
+
+/** Students cannot move, hide or override what a professor set. */
+export function professorRefusal(professor: string | null | undefined, locale: Locale = "en") {
+  const name = professor ?? common[locale].time.aProfessor;
+  return {
+    error: `${capitalize(name)} set this class, so the student cannot move, hide or override it. Nothing was changed. If the time does not work, they should talk to the professor.`,
+    set_by_professor: name,
+  };
+}
+
+/** Said next to a weekly change: the dates it does not reach, because a professor set them. */
+export function weeksNote(result: unknown, locale: Locale): string | undefined {
+  const weeks = (result as { weeks_set_by_professor?: Array<{ date: string }> } | undefined)?.weeks_set_by_professor;
+  if (!weeks?.length) return undefined;
+  const dates = weeks.slice(0, 5).map((w) => formatDate(w.date, { day: "numeric", month: "long" }, locale)).join(", ");
+  return assistant[locale].professor.weeks(weeks.length > 5 ? `${dates}, …` : dates);
+}
+
+/** The professor's own name for a test or exam they added. */
+const assessmentTitle = (id: number) =>
+  getDb().select({ title: courseEvents.title }).from(courseEvents).where(eq(courseEvents.id, id)).get()?.title;
+
 /** What the model is told about one calendar event. */
 export function brief(e: CalEvent) {
   const editor = e.personalEditor;
-  const canMove = e.type === "class" ? !e.occurrence : e.type === "personal" && !e.privateCalendarEdit
-    && canMovePersonalInChat(editor?.interval, !!editor?.pattern);
+  const canMove = !e.setByProfessor && (e.type === "class" ? !e.occurrence : e.type === "personal" && !e.privateCalendarEdit
+    && canMovePersonalInChat(editor?.interval, !!editor?.pattern));
   return {
     type: e.type,
     kind: e.kind,
@@ -126,6 +173,9 @@ export function brief(e: CalEvent) {
     address: e.place?.address ?? null,
     teacher: e.teacher,
     note: e.note,
+    ...(e.assessmentId != null ? { assessment_title: assessmentTitle(e.assessmentId) } : {}),
+    ...(e.setByProfessor ? { set_by_professor: e.setByProfessor } : {}),
+    ...(e.individual ? { only_this_student: true } : {}),
     // Lets the assistant name exactly which of the student's own events to move or delete.
     ...(e.personalId != null ? { personal_event_id: e.personalId } : {}),
     ...(canMove ? {

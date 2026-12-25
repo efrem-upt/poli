@@ -7,6 +7,7 @@ export async function POST(request: Request) {
   const t = (await getT()).assistant.api;
   const user = await getUser();
   if (!user) return Response.json({ error: t.notSignedIn }, { status: 401 });
+  if (user.role === "professor") return Response.json({ error: t.studentsOnly }, { status: 403 });
   const body = (await request.json().catch(() => null)) as { id?: unknown } | null;
   const id = Number(body?.id);
   if (!Number.isInteger(id)) return Response.json({ error: t.missingId }, { status: 400 });

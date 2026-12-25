@@ -24,11 +24,11 @@ function sharedEventIds(viewerId: string, from: string, to: string) {
 
 /**
  * Whether a contact may see what an event is. The university timetable (classes, exams and
- * events attended together) and the private calendar (own events, Google edits, saved events)
- * each follow their own sharing choice.
+ * events attended together) and the private calendar (own events, Google edits, saved events,
+ * and what a professor arranged with this student alone) each follow their own sharing choice.
  */
 function showsDetails(contact: Pick<ScheduleContact, "shareActivityDetails" | "sharePrivateDetails">, event: CalEvent, shared: boolean) {
-  const timetable = !event.privateCalendarEdit && (event.type === "class" || event.type === "exam" || shared);
+  const timetable = !event.privateCalendarEdit && !event.individual && (event.type === "class" || event.type === "exam" || shared);
   return timetable ? contact.shareActivityDetails : contact.sharePrivateDetails;
 }
 

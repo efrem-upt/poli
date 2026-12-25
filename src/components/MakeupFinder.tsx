@@ -51,7 +51,7 @@ export function MakeupFinder({ course, kind, onClose }: { course: string; kind: 
       ) : (
         <ul className="space-y-2">
           {sessions.map((s) => (
-            <li key={`${s.entryId}-${s.date}`} className="rounded-2xl border border-slate-200 px-3 py-2.5">
+            <li key={`${s.entryId}-${s.date}-${s.startMin}`} className="rounded-2xl border border-slate-200 px-3 py-2.5">
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                 <p className="text-sm font-semibold text-slate-900">
                   {capitalize(formatDate(s.date, { weekday: "long", day: "numeric", month: "long" }, locale))} · <span className="tabular-nums">{formatTimeSlot(s.startMin, s.endMin)}</span>

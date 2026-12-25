@@ -11,6 +11,7 @@ import { GUEST_COOKIE, guestCookie } from "./guest-cookie";
 
 export async function publicRsvp(token: string, firstGuestKey: string, _previous: FormResult, form: FormData): Promise<FormResult> {
   const user = await getUser();
+  if (user?.role === "professor") return { error: (await getT()).contacts.errors.professorAccount };
   const jar = await cookies();
   const previousKey = jar.get(GUEST_COOKIE)?.value;
   const key = previousKey ?? firstGuestKey;

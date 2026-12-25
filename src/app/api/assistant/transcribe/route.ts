@@ -13,6 +13,7 @@ export async function POST(request: Request) {
   const t = (await getT()).assistant.api;
   const user = await getUser();
   if (!user) return Response.json({ error: t.notSignedIn }, { status: 401 });
+  if (user.role === "professor") return Response.json({ error: t.studentsOnly }, { status: 403 });
   if (!geminiConfigured()) return Response.json({ error: t.needsGemini }, { status: 503 });
 
   const type = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();

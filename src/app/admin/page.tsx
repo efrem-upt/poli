@@ -2,9 +2,10 @@ import { importDiagnostic } from "@/i18n/messages/import-diagnostics";
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { Ticket } from "lucide-react";
 import Link from "next/link";
+import { TeachingSection } from "@/components/admin/TeachingSection";
 import { ScrapePanel } from "@/components/ScrapePanel";
 import { getDb } from "@/db";
-import { courses, faculties, scrapeRuns, semesters, sources, users } from "@/db/schema";
+import { courses, faculties, scrapeRuns, semesters, sources, users, type Role } from "@/db/schema";
 import { getLocale, getT } from "@/i18n/server";
 import { requireAdmin } from "@/lib/auth";
 import { geminiConfigured } from "@/lib/assistant/gemini";
@@ -12,6 +13,8 @@ import { claudeConfigured } from "@/lib/assistant/claude";
 import { googleConfigured } from "@/lib/google";
 import { formatDate } from "@/lib/time";
 import { setCourseOptionalAction, setCurrentSemesterAction, setUserRoleAction } from "./actions";
+
+const ROLES: Role[] = ["student", "professor", "admin"];
 
 export async function generateMetadata() {
   const t = await getT();
@@ -242,23 +245,35 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
       </div>
 
       <section className="card overflow-hidden">
-        <h2 className="border-b border-slate-200 px-4 py-3 text-base font-semibold">{t.accounts.title(userRows.length)}</h2>
+        <div className="border-b border-slate-200 px-4 py-3">
+          <h2 className="text-base font-semibold">{t.accounts.title(userRows.length)}</h2>
+          <p className="mt-1 text-xs text-slate-500">{t.accounts.roleHint}</p>
+        </div>
         <ul className="divide-y divide-slate-100 text-sm">
           {userRows.map((u) => (
-            <li key={u.id} className="flex flex-wrap items-center gap-3 px-4 py-2">
-              <span className="min-w-0 flex-1 truncate"><span className="font-medium">{u.name}</span> <span className="text-slate-500">{u.email}</span></span>
-              <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${u.role === "admin" ? "bg-brand-50 text-brand-700" : "bg-slate-100 text-slate-600"}`}>{t.accounts.role[u.role] ?? u.role}</span>
-              {u.id !== admin.id && (
+            <li key={u.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2">
+              <span className="min-w-0 flex-1 basis-56 truncate"><span className="font-medium">{u.name}</span> <span className="text-slate-500">{u.email}</span></span>
+              {u.id === admin.id ? (
+                <span className="rounded-full bg-brand-50 px-2.5 py-0.5 text-xs font-medium text-brand-700">{t.accounts.role[u.role]}</span>
+              ) : (
                 <form action={setUserRoleAction}>
                   <input type="hidden" name="userId" value={u.id} />
-                  <input type="hidden" name="role" value={u.role === "admin" ? "student" : "admin"} />
-                  <button className="btn-ghost px-2 py-1 text-xs">{u.role === "admin" ? t.accounts.makeStudent : t.accounts.makeAdmin}</button>
+                  <div role="group" aria-label={t.accounts.roleOf(u.name)} className="flex rounded-full bg-slate-100 p-0.5">
+                    {ROLES.map((role) => (
+                      <button key={role} name="role" value={role} aria-pressed={u.role === role}
+                        className={`rounded-full px-2.5 py-1 text-xs font-medium ${u.role === role ? "bg-white text-brand-700 shadow-sm" : "text-slate-600 hover:text-ink"}`}>
+                        {t.accounts.role[role]}
+                      </button>
+                    ))}
+                  </div>
                 </form>
               )}
             </li>
           ))}
         </ul>
       </section>
+
+      <TeachingSection professors={userRows.filter((u) => u.role === "professor").map((u) => ({ id: u.id, name: u.name, email: u.email }))} />
     </div>
   );
 }

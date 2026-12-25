@@ -37,6 +37,7 @@ export default async function GuestPage({ params }: PageProps<"/join/[token]">) 
   const t = messages.contacts.guest;
   const errors = messages.contacts.errors;
   const over = eventIsOver(event);
+  const professor = user?.role === "professor";
   // Bind one fresh key to this form so a retried first submission keeps the same seat.
   const firstGuestKey = !user && !guestKey ? randomBytes(32).toString("base64url") : "";
   return (
@@ -49,7 +50,8 @@ export default async function GuestPage({ params }: PageProps<"/join/[token]">) 
         <GroupEventSummary event={event} />
         <InvitationRefresh deadline={event.status === "pending" ? event.deadline : undefined} />
         {over && <p className="rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700">{errors.over}</p>}
-        {event.status !== "expired" && !over && <>
+        {professor && <p className="rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700">{errors.professorAccount}</p>}
+        {!professor && event.status !== "expired" && !over && <>
           <InvitationForm action={publicRsvp.bind(null, token, firstGuestKey)} className="flex flex-wrap items-center gap-3">
             {!user && event.response === null && <label className="w-full">
               <span className="label">{t.yourName}</span><input name="name" className="field" autoComplete="name" maxLength={100} required />
@@ -64,7 +66,7 @@ export default async function GuestPage({ params }: PageProps<"/join/[token]">) 
           </p>}
           {!user && guestKey && event.response && <ShareInvitation path={`/join/${token}/manage/${guestKey}`} personal />}
         </>}
-        {user && event.accountParticipant && <Link className="btn-secondary" href={`/contacts/events/${event.id}`}>{t.viewInContacts}</Link>}
+        {!professor && user && event.accountParticipant && <Link className="btn-secondary" href={`/contacts/events/${event.id}`}>{t.viewInContacts}</Link>}
       </article>
     </main>
   );

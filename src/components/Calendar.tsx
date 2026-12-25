@@ -85,6 +85,7 @@ function layoutDay(events: CalEvent[]) {
 export function Calendar({
   initialEvents,
   initialSelection,
+  initialDate,
   initialOffers = [],
   initialUptSubscribed = false,
   initialHolidays,
@@ -98,6 +99,8 @@ export function Calendar({
 }: {
   initialEvents: CalEvent[];
   initialSelection?: CalEvent;
+  /** The week to open on when a link named a day without an event. */
+  initialDate?: string;
   initialOffers?: SponsoredOffer[];
   initialUptSubscribed?: boolean;
   initialHolidays: PublicHoliday[];
@@ -114,7 +117,7 @@ export function Calendar({
   const router = useRouter();
   const locale = useLocale();
   const [view, setView] = useState<View>("week");
-  const [anchor, setAnchor] = useState(initialSelection?.date ?? today);
+  const [anchor, setAnchor] = useState(initialSelection?.date ?? initialDate ?? today);
   const [events, setEvents] = useState<CalEvent[]>(initialEvents);
   const [offers, setOffers] = useState(initialOffers);
   const [uptSubscribed, setUptSubscribed] = useState(initialUptSubscribed);
@@ -416,7 +419,8 @@ export function Calendar({
                     const height = Math.max(22, ((event.endMin - event.startMin) / 60) * HOUR_PX - 2);
                     const compact = height < 64 || (cols > 1 && view === "week");
                     const time = formatTimeSlot(event.startMin, event.endMin);
-                    const label = [event.title, time, event.room, kindLabel(event.kind, locale), event.attendance && t.attendance[event.attendance]].filter(Boolean).join(" · ");
+                    const label = [event.title, time, event.room, kindLabel(event.kind, locale), event.setByProfessor && t.event.setBy(event.setByProfessor),
+                      event.attendance && t.attendance[event.attendance]].filter(Boolean).join(" · ");
                     return (
                       <button
                         key={event.id}
@@ -456,7 +460,8 @@ export function Calendar({
 
       {selected && <EventDialog event={selected} onHidden={setHiddenClass} onClose={() => {
         setSelected(null);
-        if (initialSelection?.id === selected.id) router.replace("/", { scroll: false });
+        // Stay on the linked week: it can be further ahead than the one the home page opens on.
+        if (initialSelection?.id === selected.id) router.replace(initialDate ? `/?date=${initialDate}` : "/", { scroll: false });
       }} />}
       {adding && (
         <PersonalEventDialog
@@ -513,6 +518,7 @@ function WeekAgenda({ days, today, events, holidayNames, onPickDay, onSelect }: 
                       <span className="min-w-0 flex-1">
                         <strong className="block text-sm">{event.title}</strong>
                         <span className="text-xs text-slate-600">{kindLabel(event.kind, locale)}{event.room ? ` · ${event.room}` : ""}</span>
+                        {event.setByProfessor && <span className="block text-xs font-medium text-brand-700">{messages.calendar.event.setBy(event.setByProfessor)}</span>}
                       </span>
                       <AttendanceMark status={event.attendance} />
                     </button>

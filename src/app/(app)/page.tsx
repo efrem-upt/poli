@@ -1,7 +1,9 @@
 import { SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
+import { z } from "zod";
 import { Calendar } from "@/components/Calendar";
 import { NextUp } from "@/components/NextUp";
+import { ProfessorNotices } from "@/components/ProfessorNotices";
 import { WelcomeTour } from "@/components/WelcomeTour";
 import { WeekLabs } from "@/components/WeekLabs";
 import { getLocale, getT } from "@/i18n/server";
@@ -10,7 +12,8 @@ import { programmeTimetable } from "@/lib/catalog";
 import { holidaysBetween } from "@/lib/holidays";
 import { courseChoices, currentSemester, describeGroup, eventsBetween, teachingWeek, needsSlot } from "@/lib/schedule";
 import { sponsoredOffers } from "@/lib/sponsored-events";
-import { addDays, mondayOf, nowLocal } from "@/lib/time";
+import { teachingNotices } from "@/lib/teaching-notices";
+import { addDays, daysBetween, mondayOf, nowLocal } from "@/lib/time";
 import { withUptCalendar } from "@/lib/upt-events";
 
 export async function generateMetadata() {
@@ -30,9 +33,15 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
   const { events, uptSubscribed } = withUptCalendar(user, start, end, scheduled);
   const nextEvents = events.filter((item) => item.date >= today && item.date <= horizon);
   const { date, event } = await searchParams;
-  const selected = nextEvents.find((item) => item.id === event && item.date === date);
-  const from = mondayOf(selected?.date ?? today);
+  // Links from reminders and professors' changes name a day, which can be beyond the two loaded weeks.
+  const linked = typeof date === "string" && z.iso.date().safeParse(date).success && Math.abs(daysBetween(today, date)) <= 400
+    ? date : undefined;
+  const from = mondayOf(linked ?? today);
   const to = addDays(from, 6);
+  const loaded = from >= start && to <= end;
+  const weekScheduled = loaded ? scheduled : eventsBetween(user, from, to, locale);
+  const shown = loaded ? events : withUptCalendar(user, from, to, weekScheduled).events;
+  const selected = shown.find((item) => item.id === event && item.date === linked);
   const semester = currentSemester();
   const group = describeGroup(user.groupId, locale);
   const choices = semester ? courseChoices(user, semester) : [];
@@ -68,13 +77,15 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
           <Link href="/timetable-settings#courses" className="font-semibold text-brand-700 underline">{t.timetableSettings.banner.review}</Link>
         </p>
       )}
+      <ProfessorNotices notices={teachingNotices(user, locale)} />
       <div className="schedule-layout">
         <NextUp initial={nextEvents} />
         <Calendar
-          key={selected?.id ?? "current-week"}
+          key={selected?.id ?? linked ?? "current-week"}
           initialSelection={selected}
-          initialEvents={events.filter((e) => e.date >= from && e.date <= to)}
-          initialOffers={sponsoredOffers(user, from, from === start ? horizon : to, scheduled)}
+          initialDate={linked}
+          initialEvents={shown.filter((e) => e.date >= from && e.date <= to)}
+          initialOffers={sponsoredOffers(user, from, from === start ? horizon : to, weekScheduled)}
           initialUptSubscribed={uptSubscribed}
           initialHolidays={holidaysBetween(from, to, locale)}
           initialFrom={from}

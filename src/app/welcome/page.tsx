@@ -70,7 +70,7 @@ export default async function WelcomePage() {
       </main>
       <footer className="welcome-width welcome-footer">
         <span>{t.source}</span>
-        {user && <Link href="/guide" className="inline-flex items-center gap-2 font-semibold text-brand-700"><BookOpen size={16} aria-hidden />{t.guide.action}</Link>}
+        {user && user.role !== "professor" && <Link href="/guide" className="inline-flex items-center gap-2 font-semibold text-brand-700"><BookOpen size={16} aria-hidden />{t.guide.action}</Link>}
       </footer>
     </div>
   );

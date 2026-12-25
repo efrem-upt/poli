@@ -3,7 +3,7 @@ import { and, count, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { groups, users } from "@/db/schema";
 import type { User } from "./auth";
-import { contactProfiles } from "./contacts";
+import { contactProfiles, studentAccount } from "./contacts";
 import { describeGroup } from "./schedule";
 
 // Registration accepts 80 Unicode characters, which can occupy up to 160 UTF-16 code units.
@@ -54,7 +54,7 @@ export function contactDirectory(viewer: Pick<User, "id" | "groupId">, params: D
   const scope = name ? "name" : params.scope === "subgroup" && cohort?.subgroup ? "subgroup" : "group";
 
   const match = name ? nameMatches(name) : own ? inArray(users.groupId, classmateGroupIds(own, scope === "subgroup")) : sql`0`;
-  const where = and(ne(users.id, viewer.id), match);
+  const where = and(ne(users.id, viewer.id), studentAccount, match);
   const total = getDb().select({ value: count() }).from(users).where(where).get()!.value;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const requestedPage = Number(params.page);

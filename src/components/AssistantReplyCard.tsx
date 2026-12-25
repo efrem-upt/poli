@@ -63,6 +63,16 @@ function Room({ event, onNavigate }: { event: CardEvent; onNavigate?: () => void
   );
 }
 
+/** The kind of an event, with the professor's title for their test or exam. */
+function KindLine({ kind, title }: { kind: string; title?: string }) {
+  const locale = useLocale();
+  return (
+    <p className="mt-0.5 flex items-baseline gap-1.5 text-xs text-slate-600">
+      <span aria-hidden className={`size-1.5 shrink-0 self-center rounded-full ${kindStyle(kind).dot}`} />{[kindLabel(kind, locale), title].filter(Boolean).join(" · ")}
+    </p>
+  );
+}
+
 function EventRow({ event, onNavigate, onMove }: { event: CardEvent; onNavigate?: () => void; onMove?: (e: CardEvent) => void }) {
   const locale = useLocale();
   const t = useT().assistant;
@@ -74,9 +84,10 @@ function EventRow({ event, onNavigate, onMove }: { event: CardEvent; onNavigate?
       </div>
       <div className="min-w-0 flex-1 border-l border-slate-200 pl-3">
         <p className="font-semibold leading-snug text-slate-900">{event.title}</p>
-        <p className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-600">
-          <span aria-hidden className={`size-1.5 rounded-full ${kindStyle(event.kind).dot}`} />{kindLabel(event.kind, locale)}
-        </p>
+        <KindLine kind={event.kind} title={event.assessment_title} />
+        {(event.set_by_professor || event.only_this_student) && <p className="mt-0.5 text-xs font-medium text-slate-700">
+          {[event.set_by_professor && t.cards.setBy(event.set_by_professor), event.only_this_student && t.cards.onlyYou].filter(Boolean).join(" · ")}
+        </p>}
         <Room event={event} onNavigate={onNavigate} />
         {event.move && onMove && <button type="button" onClick={() => onMove(event)}
           aria-label={`${t.cards.moveEvent} · ${event.title} · ${formatDate(event.date, undefined, locale)} · ${event.start}`}
@@ -173,7 +184,7 @@ export function AssistantReplyCard({ card, transcript, onRead, onNavigate, canPl
       <header className="flex items-center gap-2.5 border-b border-slate-100 px-3 py-2.5">
         <span className={`grid size-8 shrink-0 place-items-center rounded-lg ${color}`}><Icon size={18} aria-hidden /></span>
         <div className="min-w-0 flex-1">
-          <h3 id={headingId} className="font-semibold leading-snug">{cards[card.type]}</h3>
+          <h3 id={headingId} className="font-semibold leading-snug">{card.type === "exams" && card.exams.some((e) => e.kind === "test") ? cards.testsAndExams : cards[card.type]}</h3>
           {subtitle && <p className="mt-0.5 text-xs text-slate-600">{subtitle}</p>}
         </div>
         <button type="button" onClick={onRead} aria-label={t.assistant.speech.readAloud} title={t.assistant.speech.readAloud}
@@ -211,15 +222,16 @@ export function AssistantReplyCard({ card, transcript, onRead, onNavigate, canPl
         <>
           <ResultList rows={card.exams} count={card.count}>{(exam) => (
             <div className="flex items-start gap-3">
-              <time dateTime={exam.date} aria-label={day(exam.date)} className="flex w-11 shrink-0 flex-col items-center rounded-lg bg-rose-50 py-1 text-rose-800">
+              <time dateTime={exam.date} aria-label={day(exam.date)} className={`flex w-11 shrink-0 flex-col items-center rounded-lg py-1 ${exam.kind === "test" ? "bg-orange-50 text-orange-800" : "bg-rose-50 text-rose-800"}`}>
                 <span className="text-[10px] font-medium uppercase">{formatDate(exam.date, { month: "short" }, locale)}</span>
                 <span className="text-lg font-semibold leading-none">{Number(exam.date.slice(8))}</span>
               </time>
               <div className="min-w-0">
                 <p className="font-semibold leading-snug">{exam.course}</p>
+                {(exam.kind === "test" || exam.assessment_title) && <KindLine kind={exam.kind ?? "exam"} title={exam.assessment_title} />}
                 <p className="mt-0.5 text-xs text-slate-600">{capitalize(formatDate(exam.date, { weekday: "short", day: "numeric", month: "short", year: "numeric" }, locale))} · {exam.start}{exam.end && `–${exam.end}`}</p>
                 <Room event={{ ...exam, title: exam.course, kind: "exam" }} onNavigate={onNavigate} />
-                {(exam.for || exam.teacher) && <p className="mt-1 text-xs text-slate-600">{[exam.for, exam.teacher].filter(Boolean).join(" · ")}</p>}
+                {(exam.for || exam.teacher || exam.only_this_student) && <p className="mt-1 text-xs text-slate-600">{[exam.for, exam.teacher, exam.only_this_student && cards.onlyYou].filter(Boolean).join(" · ")}</p>}
               </div>
             </div>
           )}</ResultList>

@@ -36,7 +36,10 @@ import { APP_TOOLS } from "./tools-app";
 import { PEOPLE_TOOLS, resolvePeople } from "./tools-people";
 import { STUDY_TOOLS } from "./tools-study";
 import { cardForLookup } from "./reply-card";
-import { brief, canMovePersonalInChat, fold, isDate, modelResult, num, parseClock, str, strList, type AssistantTool, type ToolContext } from "./toolkit";
+import {
+  brief, canMovePersonalInChat, fold, isDate, modelResult, num, parseClock, professorRefusal, professorWeeks, str, strList, weekSet,
+  type AssistantTool, type ToolContext,
+} from "./toolkit";
 
 export type { AssistantTool, ToolContext } from "./toolkit";
 
@@ -135,6 +138,8 @@ function dayPreview(
   };
 }
 
+const WEEKLY_NOTE = "The weekly change does not reach the dates in weeks_set_by_professor: tell the student which they are and that they stay as the professor set them.";
+
 const OVERLAP_HINT =
   "Nothing was changed. Tell the student what this clashes with and ask whether to go ahead anyway (then call again with allow_overlap: true) or pick another time.";
 
@@ -211,8 +216,11 @@ function moveOptions(events: CalEvent[], date: unknown, start: unknown, end: unk
     const minutes = parseClock(value);
     return minutes === undefined ? undefined : formatMinutes(minutes);
   };
+  const all = events.map(brief);
+  const fixed = all.filter((e) => e.set_by_professor);
   return {
-    events: events.map(brief).filter((e) => e.move),
+    events: all.filter((e) => e.move),
+    ...(fixed.length ? { cannot_move_set_by_professor: fixed } : {}),
     proposed: { date: isDate(date) ? date : undefined, start: toClock(start), end: toClock(end) },
   };
 }
@@ -220,7 +228,7 @@ function moveOptions(events: CalEvent[], date: unknown, start: unknown, end: unk
 const CORE_TOOLS: AssistantTool[] = [
   {
     name: "choose_event_to_move",
-    description: "Show the student's matching personal events and class occurrences as selectable rows with a date/time editor. Use for open-ended rescheduling, a missing time, or multiple matches. Pass any known destination separately. The student can select, edit and preview the change directly in chat.",
+    description: "Show the student's matching personal events and class occurrences as selectable rows with a date/time editor. Use for open-ended rescheduling, a missing time, or multiple matches. Pass any known destination separately. The student can select, edit and preview the change directly in chat. Matching sessions a professor moved or added are listed apart and cannot be moved.",
     input_schema: { type: "object", properties: {
       from: { type: "string", format: "date", description: "Earliest CURRENT event date, default today." },
       to: { type: "string", format: "date", description: "Last current date, default two weeks ahead or the specified from day." },
@@ -242,7 +250,7 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "get_schedule",
     description:
-      "The student's own timetable (classes, exams, personal events) between two dates, already filtered to their group, optional courses and personal changes. Use for any question about what they have on a day or in a week.",
+      "The student's own timetable (classes, tests, exams, personal events) between two dates, already filtered to their group, optional courses, personal changes and what professors changed. Use for any question about what they have on a day or in a week.",
     input_schema: {
       type: "object",
       properties: {
@@ -282,7 +290,7 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "find_exams",
     description:
-      "Exam dates, times and rooms. By default returns the student's own exams; pass `course` to filter by course name or acronym, or `everyone: true` to search every exam of the faculty.",
+      "Exam and test dates, times and rooms, including the tests and exams the student's professors added. By default returns the student's own; pass `course` to filter by course name or acronym, or `everyone: true` to search every exam of the faculty as well.",
     input_schema: {
       type: "object",
       properties: {
@@ -322,6 +330,13 @@ const CORE_TOOLS: AssistantTool[] = [
           return {
             course: x.courseName,
             acronym: x.courseAbbr,
+            kind: x.kind,
+            ...(x.assessment ? {
+              assessment_title: x.assessment.title,
+              set_by_professor: x.teacher ?? undefined,
+              note: x.assessment.note ?? undefined,
+              only_this_student: x.assessment.individual || undefined,
+            } : {}),
             date: x.date,
             weekday: DAY_NAMES[weekday(x.date)],
             start: formatMinutes(x.startMin),
@@ -335,7 +350,7 @@ const CORE_TOOLS: AssistantTool[] = [
             for: examAudience(x.audience, locale ?? user.locale ?? "ro"),
           };
         }),
-        note: list.length ? undefined : "No exam is scheduled yet for this query. Sessions are published by the faculty closer to the exam period.",
+        note: list.length ? undefined : "No exam or test is scheduled yet for this query. The faculty publishes exam sessions closer to the exam period, and professors add tests when they set them.",
       };
     },
   },
@@ -615,7 +630,7 @@ const CORE_TOOLS: AssistantTool[] = [
   },
   {
     name: "hide_class",
-    description: "Remove a recurring class from the student's personal timetable (for example a lecture they do not attend). Only affects this student. Reversible with restore_class.",
+    description: "Remove a recurring class from the student's personal timetable (for example a lecture they do not attend). Only affects this student. Reversible with restore_class. A class with an upcoming session a professor moved for the group stays.",
     input_schema: {
       type: "object",
       properties: {
@@ -630,15 +645,30 @@ const CORE_TOOLS: AssistantTool[] = [
       if (!semester) return { error: "No semester configured." };
       const hits = matchEntries(studentWeek(ctx.user, semester), str(input.course) ?? "", str(input.kind), num(input.weekday));
       if (!hits.length) return { error: "No matching class in the timetable." };
-      for (const e of hits) upsertOverride(ctx.user.id, e.entryId, { hidden: true });
+      const today = nowLocal().date;
+      const set = new Map(hits.map((e) => [e, professorWeeks(ctx.user.id, e).filter((c) => !c.cancelled && c.newDate >= today)]));
+      const describe = (e: WeekEntry) => `${e.title} (${e.kind}) ${DAY_NAMES[e.day]} ${formatMinutes(e.startMin)}`;
+      // Hiding the weekly class would take a session moved for the whole group along with it.
+      const held = (e: WeekEntry) => set.get(e)!.find((c) => c.studentId === null);
+      const kept = hits.filter(held);
+      const free = hits.filter((e) => !held(e));
+      const keptList = kept.map((e) => ({ class: describe(e), ...weekSet(held(e)!) }));
+      if (!free.length) return { ...professorRefusal(held(kept[0])!.professor, ctx.locale), kept: keptList };
+      for (const e of free) upsertOverride(ctx.user.id, e.entryId, { hidden: true });
       ctx.changed = true;
-      return { hidden: hits.map((e) => `${e.title} (${e.kind}) ${DAY_NAMES[e.day]} ${formatMinutes(e.startMin)}`) };
+      // What was moved for this student alone stays visible however the weekly class is set.
+      const still = free.flatMap((e) => set.get(e)!.map(weekSet));
+      return {
+        hidden: free.map(describe),
+        ...(keptList.length ? { kept_because_a_professor_set_a_session: keptList } : {}),
+        ...(still.length ? { weeks_set_by_professor: still } : {}),
+      };
     },
   },
   {
     name: "move_class",
     description:
-      "Preview moving a recurring class to another weekday, time or room for the entire series in the student's own timetable. For one occurrence use move_class_once. Only save after the student confirms the preview.",
+      "Preview moving a recurring class to another weekday, time or room for the entire series in the student's own timetable. For one occurrence use move_class_once. Dates a professor set (weeks_set_by_professor) stay as the professor set them. Only save after the student confirms the preview.",
     input_schema: {
       type: "object",
       properties: {
@@ -677,6 +707,8 @@ const CORE_TOOLS: AssistantTool[] = [
       if (day === e.day && startMin === e.startMin && endMin === e.endMin && room === e.room) return { error: "That is already its time." };
       const target = `${DAY_NAMES[day]} ${formatMinutes(startMin)}–${formatMinutes(endMin)}`;
       const itself = (x: CalEvent) => x.entryId === e.entryId && !x.originalDate;
+      const set = professorWeeks(ctx.user.id, e).map(weekSet);
+      const fixed = set.length ? { weeks_set_by_professor: set } : {};
       const clash = overlapsFor(ctx.user, { weekday: day }, startMin, endMin, itself);
       if (input.confirmed !== true) {
         ctx.preview = dayPreview(ctx.user, {
@@ -685,18 +717,20 @@ const CORE_TOOLS: AssistantTool[] = [
           roomChange: room && room !== e.room ? { from: e.room, to: room } : undefined,
           change: { tool: "move_class", args: { entry_id: e.entryId, to_weekday: day, start: formatMinutes(startMin), end: formatMinutes(endMin), room: str(input.room) } },
         });
-        return { preview_shown: { class: ctx.preview.title, to: target, whole_series: true }, overlaps: clash.length ? clash : undefined, note: PREVIEW_NOTE };
+        return { preview_shown: { class: ctx.preview.title, to: target, whole_series: true }, overlaps: clash.length ? clash : undefined, ...fixed,
+          note: set.length ? `${PREVIEW_NOTE} ${WEEKLY_NOTE}` : PREVIEW_NOTE };
       }
-      if (clash.length && input.allow_overlap !== true) return { not_moved: `${e.title} (${e.kind})`, to: target, overlaps: clash, hint: OVERLAP_HINT };
+      if (clash.length && input.allow_overlap !== true) return { not_moved: `${e.title} (${e.kind})`, to: target, overlaps: clash, ...fixed, hint: OVERLAP_HINT };
       upsertOverride(ctx.user.id, e.entryId, { hidden: false, day, startMin, endMin, ...(str(input.room) ? { room } : {}) });
       ctx.changed = true;
-      return { moved: `${e.title} (${e.kind})`, to: target, room: str(input.room) ?? e.room, overlaps: clash.length ? clash : undefined };
+      return { moved: `${e.title} (${e.kind})`, to: target, room: str(input.room) ?? e.room, overlaps: clash.length ? clash : undefined, ...fixed,
+        ...(set.length ? { note: WEEKLY_NOTE } : {}) };
     },
   },
   {
     name: "move_class_once",
     description:
-      "Move a single occurrence of a class (for example only next Wednesday's lab) to another date or time in the student's own calendar; every other week stays as it is. Use it whenever the student means one particular day; use move_class only when they want every week changed. Without `confirmed` it changes nothing and shows the student a preview of the new day to accept; use that first.",
+      "Move a single occurrence of a class (for example only next Wednesday's lab) to another date or time in the student's own calendar; every other week stays as it is. Use it whenever the student means one particular day; use move_class only when they want every week changed. Without `confirmed` it changes nothing and shows the student a preview of the new day to accept; use that first. A session a professor moved, cancelled or added cannot be moved.",
     input_schema: {
       type: "object",
       properties: {
@@ -729,8 +763,17 @@ const CORE_TOOLS: AssistantTool[] = [
           : [fold(e.title), fold(e.abbr ?? "")].some((n) => n && (n === q || n.includes(q) || (q.length > 3 && q.includes(n) && n.length > 2))) &&
             (!kind || e.kind === kind));
       const onDay = eventsBetween(ctx.user, date, date);
-      const hits = onDay.filter((e) => matches(e) && !e.occurrence && (!input.original_date || (e.originalDate ?? e.date) === input.original_date));
+      const found = onDay.filter((e) => matches(e) && !e.occurrence && (!input.original_date || (e.originalDate ?? e.date) === input.original_date));
+      const hits = found.filter((e) => !e.setByProfessor);
+      const fixed = found.filter((e) => e.setByProfessor);
       if (!hits.length) {
+        if (fixed.length) return professorRefusal(fixed[0].setByProfessor, ctx.locale);
+        // The published date of a session the professor has since moved elsewhere or cancelled.
+        const semester = currentSemester();
+        const week = semester ? studentWeek(ctx.user, semester) : [];
+        const mine = entryId !== undefined ? week.filter((e) => e.entryId === entryId) : matchEntries(week, course!, kind);
+        const set = mine.flatMap((e) => professorWeeks(ctx.user.id, e)).find((c) => c.date === (str(input.original_date) ?? date));
+        if (set) return { ...professorRefusal(set.professor, ctx.locale), session: weekSet(set) };
         return {
           error: `No matching class on ${DAY_NAMES[weekday(date)]} ${date}.`,
           classes_that_day: onDay.filter((e) => e.type === "class").map((e) => `${e.title} (${e.kind}) ${formatMinutes(e.startMin)}–${formatMinutes(e.endMin)}`),
@@ -770,7 +813,8 @@ const CORE_TOOLS: AssistantTool[] = [
           roomChange: room && room !== e.room ? { from: e.room, to: room } : undefined,
           change: { tool: "move_class_once", args: { entry_id: e.entryId, date: e.date, original_date: original, to_date: toDate, start: formatMinutes(startMin), end: formatMinutes(endMin), room: str(input.room) } },
         });
-        return { preview_shown: { class: label, from: fromText, to: toText, only_this_week: true }, overlaps: clash.length ? clash : undefined, note: PREVIEW_NOTE };
+        return { preview_shown: { class: label, from: fromText, to: toText, only_this_week: true }, overlaps: clash.length ? clash : undefined,
+          ...(fixed.length ? { same_day_set_by_professor: fixed.map(brief) } : {}), note: PREVIEW_NOTE };
       }
       if (clash.length && input.allow_overlap !== true) return { not_moved: label, from: fromText, to: toText, overlaps: clash, hint: OVERLAP_HINT };
 

@@ -66,6 +66,8 @@ export async function POST(request: Request) {
   const t = tr.api;
   const user = await getUser();
   if (!user) return Response.json({ error: t.notSignedIn }, { status: 401 });
+  // Poli is a student feature, here and in the routes below this folder.
+  if (user.role === "professor") return Response.json({ error: t.studentsOnly }, { status: 403 });
 
   const body = (await request.json().catch(() => null)) as {
     message?: unknown;
@@ -247,6 +249,7 @@ export async function POST(request: Request) {
 export async function GET() {
   const user = await getUser();
   if (!user) return Response.json({ error: (await getT()).assistant.api.notSignedIn }, { status: 401 });
+  if (user.role === "professor") return Response.json({ error: (await getT()).assistant.api.studentsOnly }, { status: 403 });
   const rows = getDb()
     .select({ id: chatMessages.id, role: chatMessages.role, content: chatMessages.content, choices: chatMessages.choices, preview: chatMessages.preview, links: chatMessages.links, card: chatMessages.card })
     .from(chatMessages)
@@ -263,6 +266,7 @@ export async function GET() {
 export async function DELETE() {
   const user = await getUser();
   if (!user) return Response.json({ error: (await getT()).assistant.api.notSignedIn }, { status: 401 });
+  if (user.role === "professor") return Response.json({ error: (await getT()).assistant.api.studentsOnly }, { status: 403 });
   discardRunningTurn(user.id);
   getDb().delete(chatMessages).where(and(eq(chatMessages.userId, user.id))).run();
   forgetSession(user);

@@ -85,6 +85,7 @@ export function NextUp({ initial }: { initial: CalEvent[] }) {
             {e.room ? ` · ${e.room}` : (e.type === "class" || e.type === "exam") && ` · ${messages.exams.card.roomUnknown}`}
             {e.place && ` · ${e.place.guessed ? messages.campus.rooms.approximate(e.place.name) : e.place.name}`}
           </p>
+          {e.setByProfessor && <p className="text-xs font-medium text-brand-700">{messages.calendar.event.setBy(e.setByProfessor)}</p>}
           {directionsHref && (
             <Link
               href={directionsHref}

@@ -36,6 +36,11 @@ const EVERYDAY_WORDS = new Set(["am", "an", "as", "at", "be", "ce", "de", "do", 
 
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
+/** Exams and professors' tests, in both languages, without diacritics. */
+const EXAM_WORDS = "exams?|examen(?:e|ul|ele)?|tests?|teste(?:le)?|testul|partial(?:e|ul|ele)?";
+const ASKS_EXAM = new RegExp(`\\b(?:${EXAM_WORDS})\\b`);
+const ASKS_EXAM_OR_SESSION = new RegExp(`\\b(?:${EXAM_WORDS}|sesiune|sesiunea|colocviu)\\b`);
+
 /** Month names and their short forms, Romanian and English, without diacritics. */
 const MONTH = "ianuarie|january|ian|jan|februarie|february|feb|martie|march|mar|aprilie|april|apr|mai|may|iunie|june|iun|jun|iulie|july|iul|jul|august|aug|septembrie|september|sept|sep|octombrie|october|oct|noiembrie|november|noi|nov|decembrie|december|dec";
 const MONTH_NUMBER: Array<[RegExp, number]> = [[/^(ian|jan)/, 1], [/^feb/, 2], [/^mar/, 3], [/^apr/, 4], [/^ma[iy]/, 5], [/^(iun|jun)/, 6],
@@ -62,7 +67,7 @@ function looksEnglish(text: string): boolean {
 
 function isRomanian(text: string): boolean {
   // Only words that cannot be English ("am" and "sala" would misfire on "When am I…").
-  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|restaureaza|muta|mut|reprogrameaza)\b/.test(fold(text));
+  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partial|partialul|partiale)\b/.test(fold(text));
 }
 
 function mentionedDate(text: string, today: string) {
@@ -84,7 +89,7 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   const from = mentionedDate(source, today);
   const target = mentionedDate(destination, today);
   if ((from && !isDate(from)) || (target && !isDate(target))) return t.basic.invalidDate;
-  if (/\b(?:exam|exams|examenul|examen)\b/.test(source)) return t.basic.fixedExam;
+  if (ASKS_EXAM.test(source)) return t.basic.fixedExam;
   const time = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(destination.replace(/\d{4}-\d{2}-\d{2}/g, ""));
   let newStart: string | undefined;
   if (time && (time[2] || time[3] || Number(time[1]) >= 8)) {
@@ -100,7 +105,10 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
     .replace(/['’]s\b/g, "").replace(/[^a-z0-9 ]/g, " ");
   const query = DAY_WORDS.reduce((rest, [pattern]) => rest.replace(pattern, ""), title).replace(/\s+/g, " ").trim();
   const result = runTool("choose_event_to_move", { from, title: query || undefined, kind, new_date: target, new_start: newStart }, ctx) as Any;
-  if (!result.events?.length) return t.basic.noMove;
+  if (!result.events?.length) {
+    const fixed = result.cannot_move_set_by_professor?.[0];
+    return fixed ? t.professor.set(fixed.set_by_professor) : t.basic.noMove;
+  }
   const [only] = result.events;
   if (result.events.length === 1 && only.type === "personal" && (target || newStart) && (!time || newStart)) {
     const proposed = runTool("move_personal_event", { id: only.personal_event_id, new_date: target, new_start: newStart }, ctx) as Any;
@@ -119,7 +127,10 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
 
 function line(e: Any, locale: Locale): string {
   const where = [e.room, e.building].filter(Boolean).join(", ");
-  return `${e.end ? `${e.start}–${e.end}` : e.start} ${e.title}${e.kind && e.kind !== "exam" && e.kind !== "personal" ? ` (${kindLabel(e.kind, locale)})` : ""}${where ? ` — ${where}` : ""}`;
+  const label = e.kind && e.kind !== "exam" && e.kind !== "personal" ? kindLabel(e.kind, locale) : "";
+  const detail = [label, e.assessment_title].filter(Boolean).join(": ");
+  const by = e.set_by_professor ? ` · ${assistant[locale].cards.setBy(e.set_by_professor)}` : "";
+  return `${e.end ? `${e.start}–${e.end}` : e.start} ${e.title}${detail ? ` (${detail})` : ""}${where ? ` — ${where}` : ""}${by}`;
 }
 
 export function askLocal(message: string, ctx: ToolContext): string {
@@ -127,7 +138,7 @@ export function askLocal(message: string, ctx: ToolContext): string {
   // A question with no telling word ("scrie-mi o poezie") is answered in the interface language.
   const ro = isRomanian(message) || ((ctx.locale ?? ctx.user.locale) === "ro" && !looksEnglish(message));
   const locale = ro ? "ro" : "en";
-  const basic = assistant[locale].basic;
+  const { basic, professor, cards } = assistant[locale];
   const holidayLine = (h: PublicHoliday) => basic.holiday(formatDate(h.date, { day: "numeric", month: "long" }, locale), h.name);
   const t = (en: string, roText: string) => (ro ? roText : en);
   const now = nowLocal();
@@ -174,7 +185,7 @@ export function askLocal(message: string, ctx: ToolContext): string {
   }
 
   // "Do I have lab this week?" and "is it an odd week?" — the classic first-year questions.
-  if (/\b(lab|labs|laborator|laboratoare|laboratorul|seminar|seminare|odd|even|para|impara|paritate|what week|week is it|ce saptamana|a cata saptamana)\b/.test(q) && !/\b(exam|examen|examene)\b/.test(q)) {
+  if (/\b(lab|labs|laborator|laboratoare|laboratorul|seminar|seminare|odd|even|para|impara|paritate|what week|week is it|ce saptamana|a cata saptamana)\b/.test(q) && !ASKS_EXAM.test(q)) {
     const nextWeek = /\b(next week|saptamana viitoare)\b/.test(q);
     const labsOnly = /\b(lab|labs|laborator|laboratoare|laboratorul)\b/.test(q);
     // At the weekend, once this week's sessions are over, "do I have lab?" is about the week ahead,
@@ -186,8 +197,16 @@ export function askLocal(message: string, ctx: ToolContext): string {
       const head = r.teaching_week
         ? t(`Teaching week ${r.teaching_week}, an ${r.parity} week.`, `Săptămâna ${r.teaching_week}, ${r.parity === "odd" ? "impară" : "pară"}.`)
         : t("There are no classes that week.", "În săptămâna aceea nu sunt ore.");
-      const running = (r.takes_place as Any[]).map((e) => `• ${e.title} (${e.kind}) — ${when(e)}`);
-      const skipped = (r.not_this_week as Any[]).map((e) => `• ${e.course} (${e.kind}) — ${t(`not this week; ${e.runs}; next on ${e.next_on}`, `nu săptămâna aceasta; următorul: ${e.next_on.replace(/^\w+ /, "")}`)}`);
+      const running = (r.takes_place as Any[]).map((e) => `• ${e.title} (${e.kind}) — ${when(e)}${e.set_by_professor ? ` · ${cards.setBy(e.set_by_professor)}` : ""}`);
+      const changed = (w: Any) => w.cancelled ? professor.cancelled(w.by)
+        : professor.moved(w.by, `${formatDate(w.new_date, { weekday: "long", day: "numeric", month: "long" }, locale)} ${w.new_start}`);
+      const skipped = (r.not_this_week as Any[]).map((e) => {
+        const set: Any[] = e.weeks_set_by_professor ?? [];
+        const here = set.find((w) => mondayOf(w.date) === r.week.slice(0, 10));
+        if (here) return `• ${e.course} (${e.kind}): ${changed(here)}`;
+        const later = set.find((w) => !w.cancelled && e.next_on.endsWith(w.new_date));
+        return `• ${e.course} (${e.kind}) — ${t(`not this week; ${e.runs}; next on ${e.next_on}`, `nu săptămâna aceasta; următorul: ${e.next_on.replace(/^\w+ /, "")}`)}${later ? ` (${changed(later)})` : ""}`;
+      });
       return [
         ...(ahead ? [t("This week's classes are over. Next week:", "Orele din săptămâna aceasta s-au terminat. Săptămâna viitoare:")] : []),
         head,
@@ -199,10 +218,10 @@ export function askLocal(message: string, ctx: ToolContext): string {
     }
   }
 
-  if (/\b(exam|exams|examen|examene|examenul|sesiune|sesiunea|colocviu)\b/.test(q)) {
-    const acronym = /\b(?:exam(?:en(?:ul)?)?|la|for|at|de)\s+(?:(?:for|la|de)\s+)?([a-z][a-z0-9]{1,7})\b/.exec(q)?.[1];
+  if (ASKS_EXAM_OR_SESSION.test(q)) {
+    const acronym = /\b(?:exam(?:en(?:ul)?)?|test(?:ul)?|partial(?:ul)?|la|for|at|de)\s+(?:(?:for|la|de)\s+)?([a-z][a-z0-9]{1,7})\b/.exec(q)?.[1];
     const courseHint = acronym && !DAY_WORDS.some(([re]) => re.test(acronym))
-      && !/^(exam|examen|the|my|meu|mele|held|tinut|on|at|in|pe|is|next|tomorrow|today|maine|azi)$/.test(acronym) ? acronym : undefined;
+      && !/^(exam|examen|test|teste|partial|the|my|meu|mele|held|tinut|on|at|in|pe|is|do|have|this|week|saptamana|next|tomorrow|today|maine|azi)$/.test(acronym) ? acronym : undefined;
     const r = runTool("find_exams", {
       course: course?.title ?? courseHint,
       from: weekRequest ? weekStart : dayNamed ? date : undefined,
@@ -215,12 +234,15 @@ export function askLocal(message: string, ctx: ToolContext): string {
       ? t(`The exam session runs from ${long(semester.examStart)} to ${long(semester.examEnd)}. `, `Sesiunea de examene ține din ${long(semester.examStart)} până în ${long(semester.examEnd)}. `) : "";
     if (!r.count) {
       return session + t(
-        "I couldn't find a scheduled exam for that yet. Faculties publish the session calendar closer to the exam period, so check again later.",
-        "Nu am găsit încă un examen programat. Facultățile publică programarea mai aproape de sesiune, așa că merită să verifici din nou mai târziu.",
+        "I couldn't find a scheduled exam or test for that yet. Faculties publish the session calendar closer to the exam period, so check again later.",
+        "Nu am găsit încă un examen sau test programat. Facultățile publică programarea mai aproape de sesiune, așa că merită să verifici din nou mai târziu.",
       );
     }
-    const list = (r.exams as Any[]).slice(0, 6).map((x) => `${x.course}${examAudience(x.for, locale) ? ` (${examAudience(x.for, locale)})` : ""}: ${formatDate(x.date, undefined, locale)} ${x.end ? `${x.start}–${x.end}` : x.start}, ${[x.room, x.building].filter(Boolean).join(", ") || t("room not set", "sala nestabilită")}`);
-    return `${session}${t(`I found ${r.count} exam(s):`, `Am găsit ${r.count} examen(e):`)}\n${list.join("\n")}`;
+    const list = (r.exams as Any[]).slice(0, 6).map((x) => `${x.kind === "test" ? `${kindLabel("test", locale)}: ` : ""}${x.course}${x.assessment_title ? `, ${x.assessment_title}` : ""}${examAudience(x.for, locale) ? ` (${examAudience(x.for, locale)})` : ""}: ${formatDate(x.date, undefined, locale)} ${x.end ? `${x.start}–${x.end}` : x.start}, ${[x.room, x.building].filter(Boolean).join(", ") || t("room not set", "sala nestabilită")}${x.set_by_professor ? ` · ${cards.setBy(x.set_by_professor)}` : ""}`);
+    const head = (r.exams as Any[]).some((x) => x.kind === "test")
+      ? t(`I found ${r.count} test(s) and exam(s):`, `Am găsit ${r.count} test(e) și examen(e):`)
+      : t(`I found ${r.count} exam(s):`, `Am găsit ${r.count} examen(e):`);
+    return `${session}${head}\n${list.join("\n")}`;
   }
 
   if (/\b(how do i get|how to get|directions|route|cum ajung|drumul|where is|unde e|unde este|unde se afla)\b/.test(q)) {
@@ -248,7 +270,11 @@ export function askLocal(message: string, ctx: ToolContext): string {
 
   if (/\b(hide|remove|drop|ascunde|scoate|sterge|elimina)\b/.test(q) && course) {
     const r = runTool("hide_class", { course: course.title }, ctx) as Any;
-    return r.error ?? t(`Hidden from your timetable: ${r.hidden.join("; ")}. Say "restore ${course.abbr ?? course.title}" to undo.`, `Am ascuns din orarul tău: ${r.hidden.join("; ")}. Spune „restaurează ${course.abbr ?? course.title}" pentru a reveni.`);
+    if (r.set_by_professor) return professor.set(r.set_by_professor);
+    if (r.error) return r.error;
+    const kept = r.kept_because_a_professor_set_a_session as Any[] | undefined;
+    return t(`Hidden from your timetable: ${r.hidden.join("; ")}. Say "restore ${course.abbr ?? course.title}" to undo.`, `Am ascuns din orarul tău: ${r.hidden.join("; ")}. Spune „restaurează ${course.abbr ?? course.title}" pentru a reveni.`)
+      + (kept ? ` ${professor.kept(kept.map((k) => k.class).join(", "))}` : "");
   }
   if (/^(yes|da|no|nu)[.!\s]*$/.test(q.trim())) {
     const previous = getDb().select({ content: chatMessages.content }).from(chatMessages)

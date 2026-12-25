@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, CalendarDays, ClipboardCheck, Compass, Ellipsis, NotebookPen, UsersRound } from "lucide-react";
+import { BookOpen, CalendarDays, ClipboardCheck, Compass, Ellipsis, GraduationCap, NotebookPen, UsersRound } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
@@ -16,7 +16,7 @@ const destinations = [
   { href: "/guide", key: "guide", Icon: BookOpen },
 ] as const;
 
-export function StudentNav({ invites }: { invites: number }) {
+export function StudentNav({ invites, professor = false }: { invites: number; professor?: boolean }) {
   const t = useT().common;
   const path = usePathname();
   const [more, setMore] = useState(false);
@@ -33,6 +33,17 @@ export function StudentNav({ invites }: { invites: number }) {
       <span>{t.nav[key]}</span>
     </Link>
   );
+
+  // A single destination fits in the header on every screen, so no bottom bar.
+  if (professor) {
+    return (
+      <nav aria-label={t.appName}>
+        <Link href="/teaching" className="nav-item rounded-lg px-3 py-2 text-sm" aria-current={active("/teaching") ? "page" : undefined}>
+          <GraduationCap size={18} strokeWidth={1.8} aria-hidden />{t.nav.teaching}
+        </Link>
+      </nav>
+    );
+  }
 
   return (
     <>

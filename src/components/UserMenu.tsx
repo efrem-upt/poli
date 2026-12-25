@@ -6,8 +6,8 @@ import { logoutAction } from "@/app/(auth)/actions";
 import { useT } from "@/i18n/client";
 import { LanguageSwitch } from "./LanguageSwitch";
 
-/** The avatar in the header: settings, admin, language and sign out. */
-export function UserMenu({ name, email, admin }: { name: string; email: string; admin: boolean }) {
+/** The avatar in the header: settings, admin, language and sign out. Professors have no student settings. */
+export function UserMenu({ name, email, admin, professor = false }: { name: string; email: string; admin: boolean; professor?: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -74,7 +74,7 @@ export function UserMenu({ name, email, admin }: { name: string; email: string; 
             <p className="truncate text-sm font-semibold text-slate-900">{name}</p>
             <p className="truncate text-xs text-slate-500">{email}</p>
           </div>
-          <div className="py-1">
+          {!professor && <div className="py-1">
             <Link role="menuitem" href="/settings" className={item} onClick={() => setOpen(false)}>
               <span aria-hidden>⚙️</span>
               {t.common.nav.settings}
@@ -85,7 +85,7 @@ export function UserMenu({ name, email, admin }: { name: string; email: string; 
                 {t.common.nav.admin}
               </Link>
             )}
-          </div>
+          </div>}
           <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2">
             <span className="text-sm text-slate-600">{t.common.nav.language}</span>
             <LanguageSwitch />

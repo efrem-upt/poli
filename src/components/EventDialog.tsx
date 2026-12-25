@@ -102,7 +102,13 @@ export function EventDialog({ event, onHidden, onClose }: { event: CalEvent; onH
 
       {event.groupEventId && <Link href={`/contacts/events/${event.groupEventId}`} className="btn-secondary">{t.groupLink}</Link>}
 
-      {event.type === "class" && event.entryId && !moving && (
+      {event.setByProfessor && (
+        <p className="mt-4 rounded-xl bg-brand-50 px-3 py-2 text-sm text-slate-700">
+          {t.setByProfessor(event.setByProfessor)}{event.individual && ` ${t.onlyForYou}`}
+        </p>
+      )}
+
+      {event.type === "class" && event.entryId && !event.setByProfessor && !moving && (
         <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
           <button className="btn-secondary" disabled={busy} onClick={() => setMoving(true)}>{t.move}</button>
           <button className="btn-secondary" disabled={busy} onClick={() => send({ action: "hide", entryId: event.entryId })}>{t.hide}</button>

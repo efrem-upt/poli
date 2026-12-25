@@ -10,6 +10,7 @@ import { kindLabel } from "./kinds";
 import type { NotificationLink, ScheduledNotice } from "./notification-timing";
 import { REMINDER_DAYS } from "./reminders";
 import { eventsBetween, type CalEvent } from "./schedule";
+import { teachingNotices } from "./teaching-notices";
 import { addDays, capitalize, daysBetween, formatDate, formatMinutes, localInstant, nowLocal } from "./time";
 
 function dateAndTime(date: string, minutes: number, locale: Locale) {
@@ -47,7 +48,8 @@ function scheduledNotice(event: CalEvent, today: string, now: number, locale: Lo
     detail: [dateAndTime(event.date, event.startMin, locale), location, event.place?.name].filter(Boolean).join(" · "),
     directionsHref: destination ? campusJourneyHref({ to: destination, building: event.place?.name, course: event.title, date: event.date, at: startTime }) : undefined,
     mapsUrl: event.place ? `https://www.google.com/maps/search/?api=1&query=${event.place.lat},${event.place.lng}` : undefined,
-    tip: exam ? examTips({ course: event.title, room: event.room, building: event.place?.name ?? null,
+    // The tips talk about exams, so a professor's test goes without.
+    tip: event.kind === "exam" ? examTips({ course: event.title, room: event.room, building: event.place?.name ?? null,
       startTime, daysLeft: daysBetween(today, event.date), minutesUntil: Math.ceil((startsAt - now) / 60_000) }, locale)[0] : undefined,
   };
 }
@@ -81,7 +83,7 @@ export function studentNotifications(user: User, locale: Locale) {
       href: `/contacts/events/${event.id}`, expiresAt: event.status === "pending" ? Math.min(event.deadline, start) : start,
     });
   }
-  return { userId: user.id, requests, upcoming, tip: everydayTip(today, locale) };
+  return { userId: user.id, requests, changes: teachingNotices(user, locale, at), upcoming, tip: everydayTip(today, locale) };
 }
 
 export type NotificationFeed = ReturnType<typeof studentNotifications>;

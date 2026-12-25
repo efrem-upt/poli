@@ -24,7 +24,8 @@ export default async function GuidePage() {
   const group = describeGroup(user.groupId, locale);
   const buildings = studentBuildings(user);
   // A distance-learning exam is published as three sittings: one exam, not three.
-  const ownExams = examsForUser(user, today);
+  // The faculty's published list only: professors' own tests and exams are not the exam session.
+  const ownExams = examsForUser(user, today).filter((x) => !x.assessment);
   const published = new Set(ownExams.map((x) => x.courseName)).size;
   // Distance-learning programmes hold their exams on dates of their own: when the student's
   // published exams fall outside the general session, those are the dates that matter to them.

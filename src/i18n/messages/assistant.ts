@@ -1,13 +1,23 @@
 /** Texts for Poli's chat panel, the change previews and the assistant's API routes. */
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
 const en = {
   basic: {
     holiday: (day: string, name: string) => `${day} is ${name}. There are no timetable classes.`,
     invalidDate: "That date does not exist. Which day did you mean?",
     restore: "Restore all", keep: "Keep my timetable", kept: "Kept your current timetable.",
     pickEvent: "Choose the event you want to move.", noMove: "I couldn’t find a matching event to move. Which day or event title should I look for?",
-    fixedExam: "The faculty sets exam dates. Your exam calendar shows the published sittings.",
+    fixedExam: "Exam and test dates are set by the faculty or your professor, so you cannot move them. Your exam calendar shows the dates.",
     restoreAll: "Restore every hidden or moved class, including one-off moves? Reply yes to confirm.",
     restored: (n: number) => `I restored ${n} timetable ${n === 1 ? "change" : "changes"}.`,
+  },
+  /** About what a professor set, which the student cannot change. */
+  professor: {
+    set: (name: string) => `${capital(name)} set this class, so you cannot move or hide it. If the time does not work for you, talk to your professor.`,
+    weeks: (dates: string) => `On these dates the class stays as your professor set it: ${dates}.`,
+    cancelled: (name: string) => `cancelled by ${name}`,
+    moved: (name: string, when: string) => `moved by ${name} to ${when}`,
+    kept: (list: string) => `Still in your timetable because your professor set a session: ${list}.`,
   },
   engine: {
     gemini: "Powered by Gemini",
@@ -41,6 +51,8 @@ const en = {
   moreExamples: "More questions",
   cards: {
     schedule: "Timetable", next: "Now and next", exams: "Exam dates", free: "Free time",
+    testsAndExams: "Test and exam dates", onlyYou: "Only for you",
+    setBy: (name: string) => `Set by ${name}`,
     move: "Choose an event to move", moveEvent: "Move", selected: "Selected",
     asOf: (when: string) => `As of ${when}`,
     more: (n: number) => `Show ${n} more`, less: "Show fewer",
@@ -174,6 +186,7 @@ const en = {
   /** Messages produced on the server. */
   api: {
     notSignedIn: "You are not signed in.",
+    studentsOnly: "Poli helps students with their timetables. Professor accounts manage their classes in the teaching area.",
     emptyMessage: "The message is empty.",
     missingId: "The message to accept is missing.",
     staleChoice: "These options have expired. Ask Poli for the current choices.",
@@ -215,9 +228,16 @@ const ro: typeof en = {
     invalidDate: "Data aceasta nu există. La ce zi te refereai?",
     restore: "Restabilește tot", keep: "Păstrează orarul", kept: "Am păstrat orarul actual.",
     pickEvent: "Alege evenimentul pe care vrei să-l muți.", noMove: "Nu am găsit un eveniment potrivit. Ce zi sau ce titlu să caut?",
-    fixedExam: "Facultatea stabilește datele examenelor. Găsești programările publicate în calendarul de examene.",
+    fixedExam: "Datele examenelor și testelor sunt stabilite de facultate sau de profesor, așa că nu le poți muta. Le găsești în calendarul de examene.",
     restoreAll: "Restabilesc toate orele ascunse sau mutate, inclusiv pe cele mutate o singură dată? Răspunde cu „da” ca să confirmi.",
     restored: (n: number) => `Am anulat ${n} ${n === 1 ? "modificare" : n < 20 ? "modificări" : "de modificări"} din orar.`,
+  },
+  professor: {
+    set: (name: string) => `${capital(name)} a stabilit această oră, așa că nu o poți muta sau ascunde. Dacă nu poți ajunge, vorbește cu profesorul.`,
+    weeks: (dates: string) => `La aceste date ora rămâne cum a stabilit-o profesorul: ${dates}.`,
+    cancelled: (name: string) => `anulată de ${name}`,
+    moved: (name: string, when: string) => `mutată de ${name} pe ${when}`,
+    kept: (list: string) => `Au rămas în orar pentru că profesorul a stabilit o ședință: ${list}.`,
   },
   engine: {
     gemini: "Cu Gemini",
@@ -251,6 +271,8 @@ const ro: typeof en = {
   moreExamples: "Alte întrebări",
   cards: {
     schedule: "Orar", next: "Acum și în continuare", exams: "Programarea examenelor", free: "Timp liber",
+    testsAndExams: "Programarea testelor și examenelor", onlyYou: "Doar pentru tine",
+    setBy: (name: string) => `Stabilit de ${name}`,
     move: "Alege evenimentul de mutat", moveEvent: "Mută", selected: "Selectat",
     asOf: (when: string) => `La ${when}`,
     more: (n: number) => `Arată încă ${n}`, less: "Arată mai puține",
@@ -382,6 +404,7 @@ const ro: typeof en = {
   },
   api: {
     notSignedIn: "Nu ești autentificat.",
+    studentsOnly: "Poli îi ajută pe studenți cu orarul. Conturile de profesor își gestionează activitățile în zona de predare.",
     emptyMessage: "Mesajul e gol.",
     missingId: "Lipsește mesajul de acceptat.",
     staleChoice: "Aceste opțiuni au expirat. Cere-i lui Poli opțiunile actuale.",

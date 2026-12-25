@@ -8,7 +8,10 @@ import { common } from "@/i18n/messages/common";
 import { sponsoredNote } from "@/i18n/messages/sponsored";
 import type { User } from "./auth";
 import { kindOrder } from "./kinds";
-import { attendanceOccurrenceKey, currentSemester, eventsBetween, placeResolver, savedSponsoredEvents, studentWeek, type Place } from "./schedule";
+import {
+  attendanceOccurrenceKey, currentSemester, eventsBetween, examsForUser, extraSessions, placeResolver,
+  savedSponsoredEvents, studentWeek, type Place,
+} from "./schedule";
 import { describeWeeks, weekday } from "./time";
 
 export type AttendanceRecord = typeof attendance.$inferSelect;
@@ -165,7 +168,7 @@ export interface SeriesDetails {
   place: Place | null;
   teacher: string | null;
   note: string | null;
-  /** Exams only. */
+  /** Exams and tests only. */
   examDates: string[];
   audience: string | null;
 }
@@ -214,10 +217,27 @@ function lookupSeries(user: User, seriesKey: string, week: ReturnType<typeof stu
     };
   }
 
+  // A professor's test or exam, while it still reaches the student.
+  if (type === "x" && rest[0] === "assessment") {
+    const x = examsForUser(user).find((exam) => exam.key === key);
+    if (!x) return null;
+    return { title: x.courseName, abbr: x.courseAbbr, kind: x.kind, weeks: t.once, room: x.room, teacher: x.teacher,
+      note: [x.assessment?.title, x.assessment?.note].filter(Boolean).join(" · ") || null, examDate: x.date, audience: null };
+  }
+
   if (type === "x") {
     const x = db.select().from(exams).where(eq(exams.key, key)).get();
     if (!x) return null;
     return { title: x.courseName, abbr: x.courseAbbr, kind: "exam", weeks: t.once, room: x.room, teacher: x.teacher, note: null, examDate: x.date, audience: x.audience };
+  }
+
+  // Professors' extra classes are numbered; sponsored events have long hashes.
+  if (type === "s" && /^\d{1,15}$/.test(key)) {
+    const session = extraSessions(user).find((e) => e.id === Number(key));
+    if (!session) return null;
+    return { ...base, title: session.course.name, abbr: session.course.abbr, kind: session.kind, weeks: t.once,
+      room: session.room, teacher: session.professor,
+      note: [session.title || common[locale].time.extraSession, session.note].filter(Boolean).join(" · ") };
   }
 
   if (type === "s") {
@@ -268,7 +288,7 @@ export function seriesDetails(user: User, series: SeriesTally[], locale: Locale 
             room: r.room,
             teacher: r.teacher,
             note: attendanceText[locale].details.gone,
-            examDate: r.kind === "exam" ? r.date : null,
+            examDate: r.kind === "exam" || r.kind === "test" ? r.date : null,
             audience: null,
           };
         })

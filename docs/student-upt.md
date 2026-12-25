@@ -40,10 +40,15 @@ identity system.
 ## How professor changes behave
 
 - A change is for a date: one session, or that session and all later ones. The faculty's
-  published timetable is never rewritten, so a new import does not erase the change.
-- It can be for the whole class or for chosen students.
-- Students cannot move or hide what a professor set. Withdrawing a change restores the
-  published time.
+  published timetable is never rewritten, so a new import does not erase the change. If an
+  import corrects the room or the hour, the change follows. If it moves the class to another
+  day or removes it, the professor's page lists the change so it can be made again.
+- It can be for the whole class or for chosen students. A change to a lecture or other
+  meeting shared by several groups reaches all of them.
+- "Whole class" for a test or extra class does not include students of other groups who only
+  attend one of the class's alternative lab slots. The professor can choose them by name.
+- Students cannot move what a professor set, or hide it on its own. Unticking the whole
+  class in their timetable settings removes it together with the class.
 - A professor sees the names and e-mail addresses of the students in their classes, and
   when a student is busy, never what they are doing.
 

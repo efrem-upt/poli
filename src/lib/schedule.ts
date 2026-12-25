@@ -498,6 +498,8 @@ export const replacedKey = (entryId: number, date: string) => `${entryId}|${mond
 function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Semester, teaching: StudentTeaching, week: WeekEntry[]) {
   const replaced = new Set<string>();
   const moved: ChangedSession[] = [];
+  /** Ids of the changes that reach a session this student attends. */
+  const applied = new Set<number>();
   const rows = teaching.changes.size ? loadStudent(user, semester.id) : [];
   const shown = new Set(week.map((e) => e.entryId));
   const choices = new Map(rows.length ? courseChoices(user, semester).map((c) => [c.courseId, c]) : []);
@@ -514,10 +516,11 @@ function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Seme
       if (entry.isSlotOption && choices.get(course.id)?.chosenSlotId !== entry.id) continue;
       if (change.studentId === null && !shown.has(entry.id)) continue;
       replaced.add(replacedKey(entry.id, change.date));
+      applied.add(change.id);
       if (!change.cancelled && !moved.some((m) => m.change.id === change.id)) moved.push({ change, entry, course });
     }
   }
-  return { replaced, moved };
+  return { replaced, moved, applied };
 }
 
 /**
@@ -526,7 +529,7 @@ function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Seme
  */
 export function professorChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Semester) {
   const teaching = studentTeaching(user);
-  if (!teaching) return { replaced: new Set<string>(), moved: [] as ChangedSession[] };
+  if (!teaching) return { replaced: new Set<string>(), moved: [] as ChangedSession[], applied: new Set<number>() };
   return termChanges(user, semester, teaching, studentWeek(user, semester));
 }
 

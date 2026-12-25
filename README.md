@@ -48,6 +48,11 @@ works in Romanian and English.
   seminars and other classes. The Attendance tab shows how many more sessions you need,
   how many are still to come this semester, and when a minimum can no longer be reached.
   Mark sessions from the calendar and review individual dates in History.
+- **Professors.** A professor account has its own **Teaching** area: move or cancel one
+  date of a class (or that date and all later ones), add tests, exams and extra classes,
+  for the whole class or chosen students. An administrator assigns the classes in **Admin**.
+  Students see the changes everywhere their timetable appears and are notified.
+  See [putting Poli on student.upt.ro](docs/student-upt.md).
 - **Notifications.** The bell shows contact requests, event invitations, today's and
   tomorrow's timetable, and exams over the next 30 days. Classes and personal or group
   plans have a 15-minute reminder. Exams have four reminders while Poli is open.

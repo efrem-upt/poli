@@ -22,14 +22,14 @@ function Fields({ assignmentId, ids }: Rows) {
   );
 }
 
-export function UndoButton(rows: Rows) {
+export function UndoButton({ label, ...rows }: Rows & { label?: string }) {
   const { common } = useT();
   const [state, submit, pending] = useActionState((_: TeachingState, data: FormData) => undoChangeAction(data), {});
   return (
     <form action={submit}>
       <Fields {...rows} />
       <button type="submit" disabled={pending} className="btn-ghost -ml-2 px-2">
-        <Undo2 size={15} aria-hidden />{common.actions.undo}
+        <Undo2 size={15} aria-hidden />{label ?? common.actions.undo}
       </button>
       <Result state={state} />
     </form>

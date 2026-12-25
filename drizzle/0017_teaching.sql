@@ -8,6 +8,7 @@ CREATE TABLE `class_changes` (
 	`date` text NOT NULL,
 	`start_min` integer NOT NULL,
 	`cancelled` integer DEFAULT false NOT NULL,
+	`auto` integer DEFAULT false NOT NULL,
 	`new_date` text NOT NULL,
 	`new_start_min` integer NOT NULL,
 	`new_end_min` integer NOT NULL,

@@ -2,16 +2,18 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "@/db";
 import {
-  courses, entries, entryGroups, faculties, googleEventLinks, groups, occurrenceOverrides, semesters, specializations, users,
+  courses, entries, entryGroups, faculties, googleEventLinks, groups, occurrenceOverrides, semesters, specializations, userCourses, users,
 } from "@/db/schema";
 import { createUser, type User } from "@/lib/auth";
 import { exportItems, toICS } from "@/lib/export";
 import { localFields } from "@/lib/google-event";
 import { eventsBetween, examsForUser, groupBusy } from "@/lib/schedule";
+import { teachingNotices } from "@/lib/teaching-notices";
+import { reanchorChanges } from "@/scraper/reanchor";
 import { upcomingExams } from "@/lib/study-plan";
 import {
   addCourseEvent, assignClass, changeSession, classesOf, classRoster, revokeChange, revokeCourseEvent, studentBusy,
-  teachingOptions, TeachingError, classArrangements, classSessions,
+  teachingOptions, TeachingError, classArrangements, classSessions, requireClass, sharedWith,
 } from "@/lib/teaching";
 
 // Teaching week 8 of semester 1, 2026–2027. 1 December (a Tuesday) is a public holiday.
@@ -82,7 +84,7 @@ const move = (studentIds: string[] | null, startMin = 840, extra: { following?: 
   changeSession(professor, classId, {
     date: extra.date ?? TUE, startMin: 720, studentIds, following: extra.following,
     to: { date: extra.to ?? THU, startMin, endMin: startMin + 120, room: "C3" },
-  });
+  }).dates.length;
 const failure = (run: () => unknown) => {
   try { run(); } catch (e) { if (e instanceof TeachingError) return e.code; throw e; }
   return null;
@@ -222,6 +224,124 @@ describe("what is refused", () => {
     expect(change(professor, { to: { date: THU, startMin: 840, endMin: 840 } })).toBe("time");
     expect(change(professor, { to: { date: "2027-09-01", startMin: 720, endMin: 840 } })).toBe("term");
     expect(labs(ana)).toEqual(published);
+  });
+});
+
+describe("edge cases", () => {
+  const cancel = (date = TUE, patch: Partial<Parameters<typeof changeSession>[2]> = {}) =>
+    changeSession(professor, classId, { date, startMin: 720, studentIds: null, to: null, ...patch });
+  /** Another published meeting of the course, for the given groups. */
+  const meeting = (key: string, groupIds: number[], values: Partial<typeof entries.$inferInsert> = {}) => {
+    const db = getDb();
+    const lab = db.select().from(entries).where(eq(entries.id, labId)).get()!;
+    const row = db.insert(entries).values({ ...lab, id: undefined, key, rawText: key, ...values }).returning().get();
+    for (const group of groupIds) db.insert(entryGroups).values({ entryId: row.id, groupId: group }).run();
+    return row.id;
+  };
+  const lectures = (user: User) => eventsBetween(user, ...WEEK).filter((e) => e.kind === "course").map((e) => e.date);
+
+  it("closes a class once its term has ended", () => {
+    vi.setSystemTime(new Date("2027-03-10T08:00:00Z"));
+    getDb().update(semesters).set({ isCurrent: false }).run();
+    expect(classesOf(professor)).toEqual([]);
+    expect(failure(() => requireClass(professor, classId))).toBe("forbidden");
+  });
+
+  it("reaches every week of a slot split over several entries", () => {
+    getDb().update(entries).set({ weeks: "1-8" }).where(eq(entries.id, labId)).run();
+    meeting("lab-late", [groupId], { weeks: "9-14", room: "B7" });
+    expect(cancel(TUE, { following: true }).dates).toEqual(expect.arrayContaining([TUE, "2026-12-08", "2027-01-19"]));
+    expect(labs(ana, "2026-11-23", "2027-01-22")).toEqual([]);
+  });
+
+  it("changes a shared lecture for every group that attends it", () => {
+    meeting("lecture", [groupId, otherGroup], { kind: "course", day: 3, startMin: 600, endMin: 720 });
+    assignClass(professor.id, "ac-programming", groupId, "course");
+    const lecture = classesOf(professor).find((c) => c.kind === "course")!;
+    expect(classRoster(lecture).map((s) => s.id)).toEqual(["ana", "bogdan", "carol"]);
+    expect(sharedWith(lecture)).toEqual(["1.2"]);
+
+    changeSession(professor, lecture.id, {
+      date: "2026-11-25", startMin: 600, studentIds: null, to: { date: THU, startMin: 600, endMin: 720 },
+    });
+    expect([lectures(ana), lectures(carol)]).toEqual([[THU], [THU]]);
+    expect(teachingNotices(carol, "en")).toHaveLength(1);
+    expect(groupBusy(otherGroup, ...WEEK).map((b) => b.date)).toContain(THU);
+
+    // The same professor through the other group: one change for the meeting, seen from both classes.
+    assignClass(professor.id, "ac-programming", otherGroup, "course");
+    const other = classesOf(professor).find((c) => c.kind === "course" && c.groupId === otherGroup)!;
+    changeSession(professor, other.id, {
+      date: "2026-11-25", startMin: 600, studentIds: null, to: { date: "2026-11-27", startMin: 600, endMin: 720 },
+    });
+    expect([lectures(ana), lectures(carol)]).toEqual([["2026-11-27"], ["2026-11-27"]]);
+    expect(classArrangements(lecture, TUE).changes.map((c) => c.newDate)).toEqual(["2026-11-27"]);
+    revokeChange(professor, lecture.id, classArrangements(lecture, TUE).changes[0].id);
+    expect(lectures(carol)).toEqual(["2026-11-25"]);
+
+    addCourseEvent(professor, lecture.id, { type: "test", title: "Midterm", date: THU, startMin: 900, endMin: 960, studentIds: null });
+    expect(examsForUser(carol).map((e) => e.assessment?.title)).toEqual(["Midterm"]);
+  });
+
+  it("can still change a class moved from a day that has passed", () => {
+    move(null, 720, { to: "2026-12-10" });
+    vi.setSystemTime(new Date("2026-11-25T08:00:00Z"));
+    expect(failure(() => revokeChange(professor, classId, classArrangements(classesOf(professor)[0], TUE).changes[0].id))).toBe("past");
+    cancel(TUE);
+    expect(labs(ana, "2026-12-10", "2026-12-10")).toEqual([]);
+    expect(teachingNotices(ana, "en")[0]).toMatchObject({ detail: expect.stringContaining("10 Dec") });
+    // Nothing is pending any more, so the past date is closed.
+    expect(failure(() => cancel(TUE))).toBe("past");
+  });
+
+  it("says who keeps their own arrangement, and leaves cancelled dates cancelled", () => {
+    move(["bogdan"]);
+    expect(cancel().own).toEqual(["bogdan"]);
+    cancel("2026-12-08");
+    const result = changeSession(professor, classId, {
+      date: TUE, startMin: 720, studentIds: null, following: true, to: { date: THU, startMin: 720, endMin: 840 },
+    });
+    expect(result.kept).toBe(1);
+    expect(labs(ana, "2026-12-07", "2026-12-13")).toEqual([]);
+  });
+
+  it("does not move a weekly class into a break or past the lectures", () => {
+    const result = changeSession(professor, classId, {
+      date: TUE, startMin: 720, studentIds: null, following: true, to: { date: "2026-12-08", startMin: 720, endMin: 840 },
+    });
+    expect(result.skipped).toBeGreaterThanOrEqual(3);
+    expect(labs(ana, "2026-12-21", "2027-01-10")).toEqual([]);
+    expect(labs(ana, "2027-01-25", "2027-02-14")).toEqual([]);
+  });
+
+  it("keeps a class the student deleted in Google deleted", () => {
+    const item = exportItems(ana).find((i) => i.uid === `entry-${labId}`)!;
+    getDb().insert(googleEventLinks).values({
+      userId: ana.id, uid: item.uid, googleId: "g1", base: localFields(item), origin: "poli", remote: { id: "g1", status: "cancelled" },
+    }).run();
+    move(null);
+    expect(labs(ana)).toEqual([]);
+    expect(exportItems(ana).some((i) => i.uid.startsWith("change-"))).toBe(false);
+    expect(labs(bogdan)).toHaveLength(1);
+  });
+
+  it("offers a lab slot only to those who attend it", () => {
+    getDb().update(entries).set({ isSlotOption: true }).where(eq(entries.id, labId)).run();
+    const wednesday = meeting("lab-wed", [groupId], { isSlotOption: true, day: 3 });
+    const courseId = getDb().select().from(courses).get()!.id;
+    getDb().insert(userCourses).values([
+      { userId: ana.id, courseId, slotEntryId: wednesday }, { userId: bogdan.id, courseId, slotEntryId: labId },
+    ]).run();
+    expect(failure(() => move(["ana"]))).toBe("slot");
+    expect(cancel().reached).toEqual(["bogdan"]);
+  });
+
+  it("follows a class that an import moves to another hour", () => {
+    cancel();
+    getDb().update(entries).set({ startMin: 735 }).where(eq(entries.id, labId)).run();
+    expect(labs(ana)).toHaveLength(1);
+    reanchorChanges(getDb());
+    expect(labs(ana)).toEqual([]);
   });
 });
 

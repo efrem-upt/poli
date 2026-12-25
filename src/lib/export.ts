@@ -10,7 +10,7 @@ import { settings } from "@/i18n/messages/settings";
 import { sponsoredNote } from "@/i18n/messages/sponsored";
 import type { User } from "./auth";
 import type { CalendarTime, CalendarTiming } from "./calendar-types";
-import { calendarSlices, instant, personalTimes, timingOf } from "./calendar-timing";
+import { calendarSlices, campusDate, instant, personalTimes, timingOf } from "./calendar-timing";
 import { isProfessorUid } from "./class-changes";
 import { sharedEventsFor } from "./group-events";
 import { isPublicHoliday } from "./holidays";
@@ -34,6 +34,8 @@ export interface ExportItem {
   excludedStarts?: CalendarTime[];
   /** Mondays of the weeks in which a professor's change replaces this series. */
   replacedWeeks?: string[];
+  /** Mondays of the weeks the student moved in Poli for that week only. */
+  movedWeeks?: string[];
   title: string;
   description: string;
   location: string;
@@ -123,6 +125,7 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
           // Weeks moved to another time are left out of the series and exported on their own.
           exdates: [...skipped].sort(),
           ...(replaced.length ? { replacedWeeks: replaced } : {}),
+          ...(moves.length ? { movedWeeks: moves.map((o) => mondayOf(o.date)) } : {}),
         });
       }
       for (const o of moves) {
@@ -207,6 +210,13 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
   return items.map((item) => ({ ...item, alarms: item.alarms ?? [EVENT_NOTICE_MINUTES] }));
 }
 
+/** The starts a series has in these weeks, each named by its Monday. */
+export function startsInWeeks(timing: CalendarTiming, weeks: string[]): CalendarTime[] {
+  const starts = weeks.flatMap((monday) => calendarSlices(timing, monday, addDays(monday, 6))
+    .filter((slice) => slice.originalDate >= monday).map((slice) => slice.occurrence));
+  return [...new Set(starts)].map((start) => timing.start.date ? { date: start } : { dateTime: start, timeZone: timing.start.timeZone });
+}
+
 /** Include the student's Google changes in their read-only subscription and calendar files. */
 export function exportItems(user: User, locale: Locale = user.locale ?? "en"): ExportItem[] {
   const items = sourceItems(user, locale);
@@ -228,16 +238,12 @@ export function exportItems(user: User, locale: Locale = user.locale ?? "en"): E
     };
     const instances = exceptions.filter(ex => ex.parentId === link.googleId);
     const excludedStarts = instances.flatMap(ex => ex.event.originalStartTime ? [ex.event.originalStartTime] : []);
-    // A series the student moved in Google still leaves out the weeks a professor changed.
-    if (timing) {
-      for (const monday of item.replacedWeeks ?? []) {
-        for (const slice of calendarSlices(timing, monday, addDays(monday, 6))) {
-          excludedStarts.push(slice.allDay ? { date: slice.occurrence } : { dateTime: slice.occurrence, timeZone: timing.start.timeZone });
-        }
-      }
-    }
+    // A series the student moved in Google still leaves out the weeks changed in Poli.
+    if (timing) excludedStarts.push(...startsInWeeks(timing, [...(item.replacedWeeks ?? []), ...(item.movedWeeks ?? [])]));
     const moved = instances.flatMap(({ event }): ExportItem[] => {
-      if (event.status === "cancelled") return [];
+      // What a professor set for a week wins over the student's own edit of that date.
+      const original = event.originalStartTime;
+      if (event.status === "cancelled" || (original && item.replacedWeeks?.includes(mondayOf(campusDate(original))))) return [];
       const timing = timingOf(event);
       return [{ uid: "instance-" + event.id, title: event.summary ?? master.title, location: event.location ?? master.location,
         description: event.description ?? master.description, ...personalTimes(timing), calendarTiming: timing, alarms: master.alarms }];
@@ -259,12 +265,14 @@ export function localStamp(date: string, minutes: number): string {
 
 function escapeText(s: string): string {
   // RFC 5545 TEXT: backslash, semicolon and comma are escaped; newlines become "\n".
+  // No other control character except a tab is allowed.
   const BACKSLASH = String.fromCharCode(92);
   return s
     .replaceAll(BACKSLASH, BACKSLASH + BACKSLASH)
     .replaceAll(";", `${BACKSLASH};`)
     .replaceAll(",", `${BACKSLASH},`)
-    .replace(/\r?\n/g, `${BACKSLASH}n`);
+    .replace(/\r\n|\r|\n/g, `${BACKSLASH}n`)
+    .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 }
 
 /** RFC 5545 limits lines to 75 octets; longer ones continue on a line starting with a space. */

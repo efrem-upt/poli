@@ -29,7 +29,9 @@ import { common } from "@/i18n/messages/common";
 import { calendar as calendarMessages } from "@/i18n/messages/calendar";
 import { sponsoredNote } from "@/i18n/messages/sponsored";
 import type { User } from "./auth";
-import { changesBySession, classKey, sessionKey, teachingRows, type ClassChange, type CourseEvent } from "./class-changes";
+import {
+  changesBySession, classKey, groupsOfEntries, outranks, sharingGroups, teachingRows, type ClassChange, type CourseEvent,
+} from "./class-changes";
 import { campusRoomCode, campusRoomSite } from "./campuspath/known-room";
 import { examAudience } from "./exam-audience";
 import { sharedEventsFor } from "./group-events";
@@ -445,28 +447,52 @@ export function groupWeek(groupId: number, semester: Semester, { includeOptions 
 
 /* ───────────────────────────── What professors changed ───────────────────────────── */
 
+export interface FollowedClass {
+  courseId: number;
+  courseKey: string;
+  groupId: number;
+  name: string;
+  abbr: string | null;
+}
+
 /**
  * The classes a student follows, in any term: what professors' changes, tests and extra
  * sessions are matched against. A course the student left unticked is not among them.
+ *
+ * `of` finds the class a professor's row reaches: one followed through the row's own
+ * group, or one with a meeting that group attends too (a shared lecture, a lab slot).
+ * `attends` says whether a timetable entry is one of the student's meetings.
  */
 export function followedClasses(user: Pick<User, "id" | "groupId" | "year">) {
-  const followed = new Map<string, { courseId: number; courseKey: string; groupId: number; name: string; abbr: string | null }>();
-  if (!user.groupId) return followed;
-  for (const semester of getDb().select().from(semesters).all().map(withTeachingWeeks)) {
-    const enrolled = new Set(courseChoices(user, semester).filter((c) => c.enrolled).map((c) => c.courseId));
-    for (const { course, extraGroupId } of loadStudent(user, semester.id)) {
-      if (!enrolled.has(course.id)) continue;
-      const groupId = extraGroupId ?? user.groupId;
-      followed.set(classKey(course.key, groupId), { courseId: course.id, courseKey: course.key, groupId, name: course.name, abbr: course.abbreviation });
+  const byGroup = new Map<string, FollowedClass>();
+  const meetings: Array<{ entryId: number; kind: EntryKind; cls: FollowedClass }> = [];
+  const terms = user.groupId ? getDb().select().from(semesters).all().map(withTeachingWeeks) : [];
+  for (const semester of terms) {
+    const choices = new Map(courseChoices(user, semester).map((c) => [c.courseId, c]));
+    for (const { entry, course, extraGroupId } of loadStudent(user, semester.id)) {
+      const choice = choices.get(course.id);
+      if (!choice?.enrolled) continue;
+      const groupId = extraGroupId ?? user.groupId!;
+      const cls = { courseId: course.id, courseKey: course.key, groupId, name: course.name, abbr: course.abbreviation };
+      byGroup.set(classKey(course.key, groupId), cls);
+      if (!entry.isSlotOption || choice.chosenSlotId === entry.id) meetings.push({ entryId: entry.id, kind: entry.kind, cls });
     }
   }
-  return followed;
+  let linked: ReturnType<typeof groupsOfEntries> | undefined;
+  return {
+    of(row: { courseKey: string; groupId: number; kind: EntryKind }): FollowedClass | undefined {
+      const own = byGroup.get(classKey(row.courseKey, row.groupId));
+      if (own) return own;
+      linked ??= groupsOfEntries(meetings.map((m) => m.entryId));
+      return meetings.find((m) => m.cls.courseKey === row.courseKey && m.kind === row.kind && linked!.get(m.entryId)?.has(row.groupId))?.cls;
+    },
+    attends: (entryId: number) => meetings.some((m) => m.entryId === entryId),
+  };
 }
 
 interface StudentTeaching {
-  followed: ReturnType<typeof followedClasses>;
   changes: Map<string, ClassChange>;
-  events: CourseEvent[];
+  events: Array<CourseEvent & { course: FollowedClass }>;
 }
 
 /** The professors' rows that reach this student, or null when there are none. */
@@ -474,11 +500,16 @@ function studentTeaching(user: Pick<User, "id" | "groupId" | "year">): StudentTe
   if (!user.groupId) return null;
   const extra = getDb().select({ groupId: userExtraCourses.groupId }).from(userExtraCourses)
     .where(eq(userExtraCourses.userId, user.id)).all();
-  const rows = teachingRows([...new Set([user.groupId, ...extra.map((e) => e.groupId)])], user.id);
+  const rows = teachingRows(sharingGroups([...new Set([user.groupId, ...extra.map((e) => e.groupId)])]), user.id);
   if (!rows.changes.length && !rows.events.length) return null;
   const followed = followedClasses(user);
-  const mine = (row: { courseKey: string; groupId: number }) => followed.has(classKey(row.courseKey, row.groupId));
-  return { followed, changes: changesBySession(rows.changes.filter(mine)), events: rows.events.filter(mine) };
+  return {
+    changes: changesBySession(rows.changes.filter((c) => followed.of(c))),
+    events: rows.events.flatMap((e) => {
+      const course = followed.of(e);
+      return course ? [{ ...e, course }] : [];
+    }),
+  };
 }
 
 export interface ChangedSession {
@@ -501,7 +532,12 @@ function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Seme
   /** Ids of the changes that reach a session this student attends. */
   const applied = new Set<number>();
   const rows = teaching.changes.size ? loadStudent(user, semester.id) : [];
+  const linked = groupsOfEntries(rows.map((r) => r.entry.id));
   const shown = new Set(week.map((e) => e.entryId));
+  // A class the student deleted in Google stays deleted, whatever changes for the group.
+  if (rows.length) for (const id of googleHiddenClasses(user.id)) shown.delete(id);
+  /** The change in force for one meeting on one date: two groups' rows can name the same one. */
+  const winners = new Map<string, ChangedSession>();
   const choices = new Map(rows.length ? courseChoices(user, semester).map((c) => [c.courseId, c]) : []);
   // Dated meetings can fall in the exam session, and professors can change those too.
   const last = semester.examEnd && semester.examEnd > semester.endDate ? semester.examEnd : semester.endDate;
@@ -509,18 +545,23 @@ function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Seme
     if (change.date < semester.startDate || change.date > last) continue;
     const monday = mondayOf(change.date);
     const n = teachingWeek(semester, change.date);
-    for (const { entry, course, extraGroupId } of rows) {
-      if (course.key !== change.courseKey || (extraGroupId ?? user.groupId) !== change.groupId) continue;
+    for (const { entry, course } of rows) {
+      if (course.key !== change.courseKey || !linked.get(entry.id)?.has(change.groupId)) continue;
       if (entry.kind !== change.kind || entry.startMin !== change.startMin || entry.day !== weekday(change.date)) continue;
       if (!occursInWeek(entry.weeks, n, monday)) continue;
       // Only the lab slot the student attends; and a change made for the whole group leaves
       // a class the student hid as hidden.
       if (entry.isSlotOption && choices.get(course.id)?.chosenSlotId !== entry.id) continue;
       if (change.studentId === null && !shown.has(entry.id)) continue;
-      replaced.add(replacedKey(entry.id, change.date));
-      applied.add(change.id);
-      if (!change.cancelled && !moved.some((m) => m.change.id === change.id)) moved.push({ change, entry, course });
+      const key = `${entry.id}|${change.date}`;
+      const held = winners.get(key);
+      if (!held || outranks(change, held.change) > 0) winners.set(key, { change, entry, course });
     }
+  }
+  for (const { change, entry, course } of winners.values()) {
+    replaced.add(replacedKey(entry.id, change.date));
+    applied.add(change.id);
+    if (!change.cancelled && !moved.some((m) => m.change.id === change.id)) moved.push({ change, entry, course });
   }
   return { replaced, moved, applied };
 }
@@ -539,9 +580,7 @@ export function professorChanges(user: Pick<User, "id" | "groupId" | "year">, se
 export function extraSessions(user: Pick<User, "id" | "groupId" | "year">, from?: string, to?: string) {
   const teaching = studentTeaching(user);
   if (!teaching) return [];
-  return teaching.events
-    .filter((e) => e.type === "session" && (!from || e.date >= from) && (!to || e.date <= to))
-    .map((e) => ({ ...e, course: teaching.followed.get(classKey(e.courseKey, e.groupId))! }));
+  return teaching.events.filter((e) => e.type === "session" && (!from || e.date >= from) && (!to || e.date <= to));
 }
 
 /* ───────────────────────────── Exams ───────────────────────────── */
@@ -588,10 +627,9 @@ export function examsForUser(
   const teaching = studentTeaching(user);
   const added: UserExam[] = (teaching?.events ?? []).flatMap((e) => {
     if (e.type === "session" || (from && e.date < from) || (to && e.date > to)) return [];
-    const course = teaching!.followed.get(classKey(e.courseKey, e.groupId))!;
     return [{
       id: e.id, uid: `assessment-${e.id}`, key: `assessment:${e.id}`, kind: e.type,
-      courseName: course.name, courseAbbr: course.abbr, date: e.date, startMin: e.startMin, endMin: e.endMin,
+      courseName: e.course.name, courseAbbr: e.course.abbr, date: e.date, startMin: e.startMin, endMin: e.endMin,
       room: e.room, teacher: e.professor, audience: null,
       assessment: { id: e.id, title: e.title, note: e.note, individual: e.studentId !== null },
     }];
@@ -740,7 +778,7 @@ function originalEvents(
 
   for (const session of teaching?.events ?? []) {
     if (session.type !== "session" || session.date < from || session.date > to) continue;
-    const course = teaching!.followed.get(classKey(session.courseKey, session.groupId))!;
+    const { course } = session;
     const professor = session.professor ?? t.aProfessor;
     events.push({
       id: `s:${session.id}`,
@@ -991,9 +1029,20 @@ export function groupBusy(groupId: number, from: string, to: string) {
   const semester = currentSemester();
   if (!semester) return [];
   const week = groupWeek(groupId, semester);
+  const linked = groupsOfEntries(week.map((e) => e.entryId));
   // What professors set for the whole group. Arrangements with single students are theirs.
-  const rows = teachingRows([groupId], null);
-  const changes = changesBySession(rows.changes);
+  const rows = teachingRows(sharingGroups([groupId]), null);
+  const shares = (e: WeekEntry, row: { courseKey: string; groupId: number; kind: EntryKind }) =>
+    e.courseKey === row.courseKey && e.kind === row.kind && !!linked.get(e.entryId)?.has(row.groupId);
+  /** The change in force for each of the group's meetings, by entry and published date. */
+  const changes = new Map<string, { change: ClassChange; title: string }>();
+  for (const change of [...rows.changes].sort(outranks)) {
+    for (const e of week) {
+      if (e.startMin === change.startMin && e.day === weekday(change.date) && shares(e, change)) {
+        changes.set(`${e.entryId}|${change.date}`, { change, title: e.title });
+      }
+    }
+  }
   const busy: Array<{ date: string; startMin: number; endMin: number; title: string }> = [];
   for (let date = from; date <= to; date = addDays(date, 1)) {
     if (isPublicHoliday(date)) continue;
@@ -1001,18 +1050,18 @@ export function groupBusy(groupId: number, from: string, to: string) {
     const monday = mondayOf(date);
     for (const e of week) {
       if (e.day !== weekday(date) || !occursInWeek(e.weeks, n, monday)) continue;
-      if (changes.has(sessionKey({ courseKey: e.courseKey, groupId, kind: e.kind, date, startMin: e.startMin }))) continue;
+      if (changes.has(`${e.entryId}|${date}`)) continue;
       busy.push({ date, startMin: e.startMin, endMin: e.endMin, title: e.title });
     }
   }
-  for (const c of changes.values()) {
-    const entry = week.find((e) => e.courseKey === c.courseKey && e.kind === c.kind);
-    if (entry && !c.cancelled && c.newDate >= from && c.newDate <= to) {
-      busy.push({ date: c.newDate, startMin: c.newStartMin, endMin: c.newEndMin, title: entry.title });
+  // Parallel entries share one change, listed once.
+  for (const { change: c, title } of new Map([...changes.values()].map((x) => [x.change.id, x])).values()) {
+    if (!c.cancelled && c.newDate >= from && c.newDate <= to) {
+      busy.push({ date: c.newDate, startMin: c.newStartMin, endMin: c.newEndMin, title });
     }
   }
   for (const e of rows.events) {
-    const entry = week.find((w) => w.courseKey === e.courseKey);
+    const entry = e.groupId === groupId ? week.find((w) => w.courseKey === e.courseKey) : week.find((w) => shares(w, e));
     if (entry && e.date >= from && e.date <= to) busy.push({ date: e.date, startMin: e.startMin, endMin: e.endMin, title: entry.title });
   }
   return busy.sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);

@@ -8,8 +8,8 @@ import type { Locale } from "@/i18n/config";
 import { getLocale, getT } from "@/i18n/server";
 import { requireProfessor, type User } from "@/lib/auth";
 import {
-  classArrangements, classRoster, classSessions, publishedSessions, requireClass, studentBusy, TeachingError,
-  type TeachingClass,
+  classArrangements, classRoster, classSessions, publishedSessions, requireClass, sharedWith, studentBusy,
+  TeachingError, type TeachingClass,
 } from "@/lib/teaching";
 import { addDays, capitalize, formatDateRange, formatMinutes, formatTimeSlot, mondayOf, nowLocal } from "@/lib/time";
 import { describeSlot, isDate, REST_OF_TERM, shortDate, termEnd } from "../dates";
@@ -95,6 +95,23 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
   const added = alike(events, (e) =>
     [e.type, e.title, e.date, e.startMin, e.endMin, e.room, e.note, e.studentId === null ? e.id : "students"]);
   const busy = selected ? studentBusy(cls, selected.id, monday, addDays(monday, 6)) : [];
+  const shared = sharedWith(cls, locale);
+  // Changes whose session an import has since moved or removed: students no longer see them.
+  const orphans = changes.filter((c) => c.date >= today && !rows.some((r) => r.date === c.date && r.startMin === c.startMin));
+  // The dates one "this and all following" wrote share their time of writing.
+  const fromHere = (change: { updatedAt: number; studentId: string | null; date: string }) => changes
+    .filter((c) => c.updatedAt === change.updatedAt && (c.studentId === null) === (change.studentId === null) && c.date >= change.date);
+  const undo = (group: Arrangements) => {
+    if (group[0].date < today) return null;
+    const series = fromHere(group[0]);
+    const dates = new Set(series.map((c) => c.date)).size;
+    return (
+      <div className="flex flex-wrap gap-x-4">
+        <UndoButton assignmentId={cls.id} ids={group.map((c) => c.id)} />
+        {dates > 1 && <UndoButton assignmentId={cls.id} ids={series.map((c) => c.id)} label={t.sessions.undoFollowing(dates)} />}
+      </div>
+    );
+  };
 
   const link = (next: { all?: boolean; student?: string; week?: string }, hash: string) => {
     const search = new URLSearchParams();
@@ -106,7 +123,7 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
   };
   const state = (c: Arrangements[number] | NonNullable<(typeof rows)[number]["change"]>, room: string | null) =>
     c.cancelled
-      ? t.sessions.cancelled
+      ? c.auto ? t.sessions.notHeld : t.sessions.cancelled
       : t.sessions.movedTo(describeSlot({ date: c.newDate, startMin: c.newStartMin, endMin: c.newEndMin, room: c.room ?? room }, locale));
 
   return (
@@ -119,6 +136,7 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
         <p className="mt-1 text-sm text-slate-600">
           {messages.common.kinds[cls.kind]} · {cls.groupLabel} · {t.students(roster.length)}
         </p>
+        {shared.length > 0 && <p className="mt-1 break-words text-sm text-slate-600">{t.sessions.sharedWith(shared.join(", "))}</p>}
       </header>
 
       <section id="sessions" className="card scroll-mt-20 p-4 sm:p-6">
@@ -130,6 +148,9 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
               const moved = row.change && !row.change.cancelled ? row.change : null;
               const start = moved?.newStartMin ?? row.startMin;
               const end = moved?.newEndMin ?? row.endMin;
+              // A class moved from a day that has passed can still be changed until it takes place.
+              const pending = [row.change, ...row.individual].some((c) => c && !c.cancelled && c.newDate >= today);
+              const change = row.change && changes.find((c) => c.id === row.change!.id);
               return (
                 <li key={`${row.date}|${row.startMin}`} className="space-y-2 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -141,12 +162,13 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
                             {state(row.change, row.room)}
                           </p>
                           {row.change.note && <p className="break-words text-sm text-slate-600">{row.change.note}</p>}
-                          <UndoButton assignmentId={cls.id} ids={[row.change.id]} />
+                          {change && undo([change])}
                         </>
                       )}
                     </div>
-                    {row.date >= today && (
+                    {(row.date >= today || pending) && (
                       <SessionActions
+                        single={row.date < today}
                         assignmentId={cls.id}
                         date={row.date}
                         startMin={row.startMin}
@@ -170,7 +192,7 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
                         <span className="font-medium">{t.onlyFor(group.map((c) => c.student).join(", "))}:</span> {state(group[0], row.room)}
                       </p>
                       {group[0].note && <p className="break-words text-slate-600">{group[0].note}</p>}
-                      <UndoButton assignmentId={cls.id} ids={group.map((c) => c.id)} />
+                      {undo(group)}
                     </div>
                   ))}
                 </li>
@@ -178,6 +200,23 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
             })}
           </ul>
         ) : <p className="mt-3 text-sm text-slate-600">{t.sessions.empty}</p>}
+        {orphans.length > 0 && (
+          <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm">
+            <h3 className="font-semibold">{t.sessions.attention}</h3>
+            <p className="text-slate-700">{t.sessions.attentionHint}</p>
+            <ul className="mt-2 space-y-2">
+              {orphans.map((c) => (
+                <li key={c.id}>
+                  <p className="break-words">
+                    {capitalize(describeSlot({ date: c.date, startMin: c.startMin, endMin: c.startMin }, locale))}: {state(c, null)}
+                    {c.student ? ` (${t.onlyFor(c.student)})` : ""}
+                  </p>
+                  <UndoButton assignmentId={cls.id} ids={[c.id]} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {(all || rows.length > soon.length) && (
           <Link href={link({ all: !all }, "sessions")} className="btn-secondary mt-2">
             {all ? t.sessions.showLess : t.sessions.showAll}

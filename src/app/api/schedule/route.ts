@@ -7,8 +7,10 @@ import { getUser } from "@/lib/auth";
 import { queueGoogleSync } from "@/lib/google-worker";
 import { resetGoogleClass } from "@/lib/google-schedule";
 import { editedInterval, personalTimes } from "@/lib/calendar-timing";
-import { studentOwnsEntry } from "@/lib/schedule";
+import { professorWeeks } from "@/lib/assistant/toolkit";
+import { currentSemester, studentOwnsEntry, studentWeek } from "@/lib/schedule";
 import { respondToSponsoredEvent } from "@/lib/sponsored-events";
+import { nowLocal } from "@/lib/time";
 import { setUptSubscription } from "@/lib/upt-events";
 
 /** A student's personal changes to their own timetable. */
@@ -68,6 +70,16 @@ export async function POST(request: Request) {
     case "move": {
       if (!ownsEntry(body.entryId)) return Response.json({ error: t.calendar.api.unknownClass }, { status: 404 });
       if (body.action === "move" && body.endMin <= body.startMin) return Response.json({ error: t.calendar.api.endAfterStart }, { status: 400 });
+      if (body.action === "hide") {
+        // Hiding the weekly class would take a session a professor moved for the whole group along with it.
+        const semester = currentSemester();
+        const entry = semester && studentWeek(user, semester).find((e) => e.entryId === body.entryId);
+        const today = nowLocal().date;
+        const held = entry && professorWeeks(user.id, entry).find((c) => c.studentId === null && !c.cancelled && c.newDate >= today);
+        if (held) {
+          return Response.json({ error: t.calendar.api.movedByProfessor(held.professor ?? t.common.time.aProfessor) }, { status: 409 });
+        }
+      }
       const patch =
         body.action === "hide"
           ? { hidden: true }

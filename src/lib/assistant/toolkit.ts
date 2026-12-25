@@ -5,7 +5,7 @@ import { getDb } from "@/db";
 import { courseEvents } from "@/db/schema";
 import { assistant } from "@/i18n/messages/assistant";
 import { common } from "@/i18n/messages/common";
-import { changesBySession, teachingRows, type ClassChange } from "../class-changes";
+import { changesBySession, groupsOfEntries, teachingRows, type ClassChange } from "../class-changes";
 import type { ChecklistEdit } from "../guide-checklist";
 import type { Locale } from "@/i18n/config";
 import type { User } from "../auth";
@@ -114,7 +114,8 @@ export function canMovePersonalInChat(interval: NonNullable<CalEvent["personalEd
 /** What a professor has set, from today on, for one weekly class of the student. */
 export function professorWeeks(userId: string, e: WeekEntry): ClassChange[] {
   const today = nowLocal().date;
-  return [...changesBySession(teachingRows([e.groupId], userId).changes).values()]
+  const groups = groupsOfEntries([e.entryId]).get(e.entryId) ?? new Set([e.groupId]);
+  return [...changesBySession(teachingRows([...groups], userId).changes).values()]
     .filter((c) => c.courseKey === e.courseKey && c.kind === e.kind && c.startMin === e.officialStartMin && weekday(c.date) === e.officialDay
       && (c.date >= today || (!c.cancelled && c.newDate >= today)))
     .sort((a, b) => a.date.localeCompare(b.date));

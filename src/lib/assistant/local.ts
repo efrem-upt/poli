@@ -39,6 +39,8 @@ type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-exp
 /** Exams and professors' tests, in both languages, without diacritics. */
 const EXAM_WORDS = "exams?|examen(?:e|ul|ele)?|tests?|teste(?:le)?|testul|partial(?:e|ul|ele)?";
 const ASKS_EXAM = new RegExp(`\\b(?:${EXAM_WORDS})\\b`);
+/** Words that always mean a fixed date; a "test" can also be the student's own event, such as a blood test. */
+const ASKS_TO_MOVE_EXAM = /\b(?:exam|exams|examenul|examen)\b/;
 const ASKS_EXAM_OR_SESSION = new RegExp(`\\b(?:${EXAM_WORDS}|sesiune|sesiunea|colocviu)\\b`);
 
 /** Month names and their short forms, Romanian and English, without diacritics. */
@@ -67,7 +69,7 @@ function looksEnglish(text: string): boolean {
 
 function isRomanian(text: string): boolean {
   // Only words that cannot be English ("am" and "sala" would misfire on "When am I…").
-  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partial|partialul|partiale)\b/.test(fold(text));
+  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partialul|partiale)\b/.test(fold(text));
 }
 
 function mentionedDate(text: string, today: string) {
@@ -89,7 +91,7 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   const from = mentionedDate(source, today);
   const target = mentionedDate(destination, today);
   if ((from && !isDate(from)) || (target && !isDate(target))) return t.basic.invalidDate;
-  if (ASKS_EXAM.test(source)) return t.basic.fixedExam;
+  if (ASKS_TO_MOVE_EXAM.test(source)) return t.basic.fixedExam;
   const time = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(destination.replace(/\d{4}-\d{2}-\d{2}/g, ""));
   let newStart: string | undefined;
   if (time && (time[2] || time[3] || Number(time[1]) >= 8)) {
@@ -101,13 +103,16 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
     : /\b(class|classes)\b/.test(source) ? "class" : /\bpersonal\b/.test(source) ? "personal" : undefined;
   const title = source.replace(/^.*?\b(?:reschedule|move|muta|mut|reprogrameaza|reprogramez)\b/, "")
     .replace(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}\b/g, "")
-    .replace(/\b(?:my|an?|the|on|from|for|please|today|tomorrow|next|something|one|of|events?|classes|class|lab|seminar|un|o|eveniment\w*|personal|meu|mea|de|din|ora|laborator\w*|seminarul|maine|azi|astazi)\b/g, " ")
+    .replace(/\b(?:my|an?|the|on|from|for|please|today|tomorrow|next|something|one|of|events?|classes|class|lab|seminar|un|o|eveniment\w*|personal|meu|mea|ora|laborator\w*|seminarul|maine|azi|astazi)\b/g, " ")
     .replace(/['’]s\b/g, "").replace(/[^a-z0-9 ]/g, " ");
-  const query = DAY_WORDS.reduce((rest, [pattern]) => rest.replace(pattern, ""), title).replace(/\s+/g, " ").trim();
+  // "de" and "din" are filler around a title, but part of one such as "testul de sânge".
+  const query = DAY_WORDS.reduce((rest, [pattern]) => rest.replace(pattern, ""), title).replace(/\s+/g, " ").trim()
+    .replace(/^(?:(?:de|din)(?: |$))+|(?:(?:^| )(?:de|din))+$/g, "");
   const result = runTool("choose_event_to_move", { from, title: query || undefined, kind, new_date: target, new_start: newStart }, ctx) as Any;
   if (!result.events?.length) {
     const fixed = result.cannot_move_set_by_professor?.[0];
-    return fixed ? t.professor.set(fixed.set_by_professor) : t.basic.noMove;
+    if (fixed) return t.professor.set(fixed.set_by_professor);
+    return ASKS_EXAM.test(source) ? t.basic.fixedExam : t.basic.noMove;
   }
   const [only] = result.events;
   if (result.events.length === 1 && only.type === "personal" && (target || newStart) && (!time || newStart)) {

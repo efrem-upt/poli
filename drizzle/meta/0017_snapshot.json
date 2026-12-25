@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "49d708b0-5bbb-47fd-af0a-327f16c4f5ae",
+  "id": "b72d5be0-f86f-409d-8b16-7f6a9f237def",
   "prevId": "c2f5b4f3-a063-4e27-95b5-c6444e49e54b",
   "tables": {
     "attendance": {
@@ -563,6 +563,14 @@
         },
         "cancelled": {
           "name": "cancelled",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "auto": {
+          "name": "auto",
           "type": "integer",
           "primaryKey": false,
           "notNull": true,

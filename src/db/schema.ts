@@ -713,6 +713,9 @@ export const classChanges = sqliteTable("class_changes", {
   date: text("date").notNull(),
   startMin: integer("start_min").notNull(),
   cancelled: integer("cancelled", { mode: "boolean" }).notNull().default(false),
+  /** Cancelled by a "this and all following" move, because the new day holds no classes. */
+  auto: integer("auto", { mode: "boolean" }).notNull().default(false),
+  /** Where the session goes; for a cancelled one, where students last expected it. */
   newDate: text("new_date").notNull(),
   newStartMin: integer("new_start_min").notNull(),
   newEndMin: integer("new_end_min").notNull(),

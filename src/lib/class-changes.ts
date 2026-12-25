@@ -1,7 +1,7 @@
 import "server-only";
 import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import { getDb } from "@/db";
-import { classChanges, courseEvents, users } from "@/db/schema";
+import { classChanges, courseEvents, entryGroups, users } from "@/db/schema";
 
 /**
  * Reading what professors have changed or added. Which students a row reaches is decided
@@ -20,6 +20,25 @@ export const sessionKey = (s: { courseKey: string; groupId: number; kind: string
 
 /** Events a professor controls: what a student edits or deletes in Google does not stick. */
 export const isProfessorUid = (uid: string) => /^(change|session|assessment)-\d+$/.test(uid);
+
+/** The groups that attend each of these timetable entries: a lecture is often held for several. */
+export function groupsOfEntries(entryIds: number[]): Map<number, Set<number>> {
+  const groups = new Map<number, Set<number>>();
+  if (!entryIds.length) return groups;
+  for (const { entryId, groupId } of getDb().select().from(entryGroups).where(inArray(entryGroups.entryId, entryIds)).all()) {
+    groups.set(entryId, (groups.get(entryId) ?? new Set()).add(groupId));
+  }
+  return groups;
+}
+
+/** These groups and every group that shares a published meeting with one of them. */
+export function sharingGroups(groupIds: number[]): number[] {
+  if (!groupIds.length) return [];
+  const db = getDb();
+  const meetings = db.select({ id: entryGroups.entryId }).from(entryGroups).where(inArray(entryGroups.groupId, groupIds));
+  const shared = db.selectDistinct({ groupId: entryGroups.groupId }).from(entryGroups).where(inArray(entryGroups.entryId, meetings)).all();
+  return [...new Set([...groupIds, ...shared.map((row) => row.groupId)])];
+}
 
 export interface TeachingRows {
   changes: ClassChange[];
@@ -50,10 +69,14 @@ export function teachingRows(groupIds: number[], studentId: string | null, { wit
   return { changes, events };
 }
 
+/** Positive when `a` is in force rather than `b`: made for the student beats for the group, then the later one. */
+export const outranks = (a: ClassChange, b: ClassChange) =>
+  Number(a.studentId !== null) - Number(b.studentId !== null) || a.updatedAt - b.updatedAt;
+
 /** The change in force for each session: one made for the student beats one for the group. */
 export function changesBySession(changes: ClassChange[]) {
   const map = new Map<string, ClassChange>();
-  const ordered = [...changes].sort((a, b) => Number(a.studentId !== null) - Number(b.studentId !== null) || a.updatedAt - b.updatedAt);
+  const ordered = [...changes].sort(outranks);
   for (const change of ordered) map.set(sessionKey(change), change);
   return map;
 }

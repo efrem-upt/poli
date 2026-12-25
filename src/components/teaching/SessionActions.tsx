@@ -19,6 +19,8 @@ interface Props {
   roster: RosterStudent[];
   minDate: string;
   maxDate: string;
+  /** The published day has passed: only this pending class can still be changed. */
+  single?: boolean;
 }
 
 type Mode = "move" | "cancel";
@@ -39,7 +41,7 @@ export function SessionActions(props: Props) {
   );
 }
 
-function ChangeForm({ mode, onClose, assignmentId, date, startMin, current, roster, minDate, maxDate }: Props & { mode: Mode; onClose: () => void }) {
+function ChangeForm({ mode, onClose, assignmentId, date, startMin, current, roster, minDate, maxDate, single }: Props & { mode: Mode; onClose: () => void }) {
   const { teaching, common } = useT();
   const t = teaching.form;
   const [state, submit, pending] = useActionState(mode === "move" ? moveSessionAction : cancelSessionAction, {});
@@ -62,13 +64,13 @@ function ChangeForm({ mode, onClose, assignmentId, date, startMin, current, rost
       {mode === "move"
         ? <TimeFields dateName="newDate" dateLabel={t.newDate} values={current} minDate={minDate} maxDate={maxDate} />
         : <><p className="text-sm text-slate-700">{t.cancelHint}</p><NoteField /></>}
-      <fieldset>
+      {single ? <input type="hidden" name="scope" value="one" /> : <fieldset>
         <legend className="label">{t.scope}</legend>
         <div className="flex flex-wrap gap-x-5">
           <label className="flex min-h-9 items-center gap-2 text-sm"><input type="radio" name="scope" value="one" defaultChecked />{t.scopeOne}</label>
           <label className="flex min-h-9 items-center gap-2 text-sm"><input type="radio" name="scope" value="following" />{t.scopeFollowing}</label>
         </div>
-      </fieldset>
+      </fieldset>}
       <WhoFields roster={roster} />
       <Result state={state} />
       <div className="flex flex-wrap justify-end gap-2">

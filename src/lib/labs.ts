@@ -4,7 +4,7 @@ import { getDb } from "@/db";
 import { entries, entryGroups, groups, specializations, type EntryKind } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import type { User } from "./auth";
-import { changesBySession, sessionKey, teachingRows } from "./class-changes";
+import { changesBySession, groupsOfEntries, outranks, teachingRows } from "./class-changes";
 import { holidaysBetween, isPublicHoliday, type PublicHoliday } from "./holidays";
 import {
   courseChoices,
@@ -275,8 +275,13 @@ export function makeupSessions(
 
   const own = myEvents.filter(sameActivity).map(({ date, startMin, endMin, room }) => ({ date, startMin, endMin, room }));
   // What professors set for whole groups: such a session is no longer where the timetable says.
-  const changes = changesBySession(teachingRows([...new Set(attendees.map((a) => a.group.id))], null).changes
-    .filter((c) => c.courseKey === courseKey && c.kind === kind));
+  // A change made through any group that shares the meeting is a change to the meeting.
+  const linked = groupsOfEntries(others.map((e) => e.id));
+  const changes = [...changesBySession(teachingRows([...new Set([...linked.values()].flatMap((g) => [...g]))], null).changes
+    .filter((c) => c.courseKey === courseKey && c.kind === kind)).values()];
+  const changeOf = (e: (typeof others)[number], date: string) =>
+    changes.filter((c) => c.date === date && c.startMin === e.startMin && linked.get(e.id)?.has(c.groupId))
+      .sort(outranks).at(-1);
   // An entry shared by the student's own group is their own session listed twice (slot options).
   const elsewhere = others.filter((e) => !byEntry.get(e.id)?.some((a) => a.group.id === user.groupId));
 
@@ -312,18 +317,16 @@ export function makeupSessions(
     if (isPublicHoliday(date)) continue;
     for (const e of elsewhere) {
       if (!occursOn(e, date)) continue;
-      const who = byEntry.get(e.id) ?? [];
-      const held = who.filter((a) => !changes.has(sessionKey({ courseKey, groupId: a.group.id, kind, date, startMin: e.startMin })));
-      if (held.length || !who.length) offer(e, date, e, held);
+      if (!changeOf(e, date)) offer(e, date, e, byEntry.get(e.id) ?? []);
     }
   }
   // A moved session can be made up where it went.
-  for (const change of changes.values()) {
-    if (change.cancelled || change.newDate < from || change.newDate > query.to) continue;
-    for (const e of elsewhere) {
-      if (e.startMin !== change.startMin || !occursOn(e, change.date)) continue;
-      const moved = byEntry.get(e.id)?.filter((a) => a.group.id === change.groupId) ?? [];
-      if (moved.length) offer(e, change.newDate, { startMin: change.newStartMin, endMin: change.newEndMin, room: change.room ?? e.room }, moved);
+  for (const e of elsewhere) {
+    for (const change of changes) {
+      if (change.cancelled || change.newDate < from || change.newDate > query.to) continue;
+      if (!occursOn(e, change.date) || changeOf(e, change.date)?.id !== change.id) continue;
+      const who = byEntry.get(e.id);
+      if (who) offer(e, change.newDate, { startMin: change.newStartMin, endMin: change.newEndMin, room: change.room ?? e.room }, who);
     }
   }
   const sessions = [...found.values()].sort(

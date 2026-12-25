@@ -5,13 +5,12 @@ import type { CourseEventType } from "@/db/schema";
 import type { Messages } from "@/i18n/messages";
 import { getT } from "@/i18n/server";
 import { requireProfessor, type User } from "@/lib/auth";
-import { isPublicHoliday } from "@/lib/holidays";
 import {
-  addCourseEvent, changeSession, classBusy, classRoster, classSessions, publishedSessions, requireClass, revokeChange,
+  addCourseEvent, changeSession, classBusy, classRoster, classSessions, requireClass, revokeChanges,
   revokeCourseEvent, TeachingError, type SessionChange, type TeachingClass,
 } from "@/lib/teaching";
-import { addDays, daysBetween, weekday } from "@/lib/time";
-import { isDate, REST_OF_TERM, termEnd } from "./dates";
+import { addDays, daysBetween } from "@/lib/time";
+import { isDate, REST_OF_TERM } from "./dates";
 
 export interface TeachingState {
   error?: string;
@@ -79,7 +78,7 @@ async function run(work: (professor: User, t: Messages["teaching"]) => string[])
     return { done };
   } catch (error) {
     if (!(error instanceof TeachingError)) throw error;
-    return { error: t.errors[error.code] };
+    return { error: [t.errors[error.code], error.detail].filter(Boolean).join(" ") };
   }
 }
 
@@ -127,33 +126,35 @@ export async function moveSessionAction(_prev: TeachingState, form: FormData): P
     const assignmentId = id(form.get("assignmentId"));
     const base = session(form);
     const to = { date: date(form, "newDate"), startMin: time(form, "start"), endMin: time(form, "end"), room: text(form, "room") };
-    const count = changeSession(professor, assignmentId, { ...base, to });
+    const result = changeSession(professor, assignmentId, { ...base, to });
 
     const cls = requireClass(professor, assignmentId);
     const shift = daysBetween(base.date, to.date);
-    const affected = new Set(publishedSessions(cls, base.date, base.following ? REST_OF_TERM : base.date)
-      .filter((s) => s.startMin === base.startMin && weekday(s.date) === weekday(base.date))
-      .map((s) => s.date));
-    const skipped = [...affected].filter((d) => {
-      const moved = addDays(d, shift);
-      return isPublicHoliday(moved) || moved > termEnd(cls.semester);
-    }).length;
+    const affected = new Set(result.dates);
 
     // Students with an arrangement of their own keep it, so only those the move reaches count.
-    const clash = clashLine(t, cls, targeted(cls, base.studentIds), (studentId) => {
+    const clash = clashLine(t, cls, result.reached, (studentId) => {
       const slots = classSessions(cls, base.date, REST_OF_TERM, studentId).flatMap(({ date, startMin, change }) =>
         affected.has(date) && startMin === base.startMin && change && !change.cancelled
           && change.newDate === addDays(date, shift) && change.newStartMin === to.startMin && change.newEndMin === to.endMin
           ? [{ date: change.newDate, startMin: to.startMin, endMin: to.endMin }] : []);
       return { slots, own: slots };
     }, affected.size > 1);
-    return [t.result.moved(count), ...(skipped ? [t.result.skipped(skipped)] : []), ...clash];
+    return [
+      t.result.moved(result.dates.length),
+      ...(result.skipped ? [t.result.skipped(result.skipped)] : []),
+      ...(result.kept ? [t.result.kept(result.kept)] : []),
+      ...(result.own.length ? [t.result.own(result.own.join(", "))] : []),
+      ...clash,
+    ];
   });
 }
 
 export async function cancelSessionAction(_prev: TeachingState, form: FormData): Promise<TeachingState> {
-  return run((professor, t) =>
-    [t.result.cancelled(changeSession(professor, id(form.get("assignmentId")), { ...session(form), to: null }))]);
+  return run((professor, t) => {
+    const result = changeSession(professor, id(form.get("assignmentId")), { ...session(form), to: null });
+    return [t.result.cancelled(result.dates.length), ...(result.own.length ? [t.result.own(result.own.join(", "))] : [])];
+  });
 }
 
 export async function addEventAction(_prev: TeachingState, form: FormData): Promise<TeachingState> {
@@ -188,8 +189,7 @@ export async function addEventAction(_prev: TeachingState, form: FormData): Prom
 /** One entry on the page can stand for a row per student, so both take several ids. */
 export async function undoChangeAction(form: FormData): Promise<TeachingState> {
   return run((professor) => {
-    const assignmentId = id(form.get("assignmentId"));
-    for (const changeId of form.getAll("id").map(id)) revokeChange(professor, assignmentId, changeId);
+    revokeChanges(professor, id(form.get("assignmentId")), form.getAll("id").map(id));
     return [];
   });
 }

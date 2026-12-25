@@ -5,7 +5,7 @@ import { semesters, userExtraCourses } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import { messages } from "@/i18n/messages";
 import type { User } from "./auth";
-import { changesBySession, classKey, sessionKey, teachingRows, type ClassChange } from "./class-changes";
+import { changesBySession, groupsOfEntries, sharingGroups, teachingRows, type ClassChange } from "./class-changes";
 import { kindLabel } from "./kinds";
 import type { NotificationLink } from "./notification-timing";
 import { followedClasses, professorChanges, studentWeek, type Semester } from "./schedule";
@@ -30,14 +30,14 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
   const db = getDb();
   const extra = db.select({ groupId: userExtraCourses.groupId }).from(userExtraCourses)
     .where(eq(userExtraCourses.userId, user.id)).all();
-  const rows = teachingRows([...new Set([user.groupId, ...extra.map((e) => e.groupId)])], user.id, { withRevoked: true });
+  const rows = teachingRows(sharingGroups([...new Set([user.groupId, ...extra.map((e) => e.groupId)])]), user.id, { withRevoked: true });
   if (!rows.changes.length && !rows.events.length) return [];
 
   const m = messages[locale];
   const t = m.notifications.changes;
   const today = nowLocal(at).date;
   const followed = followedClasses(user);
-  const classOf = (row: { courseKey: string; groupId: number }) => followed.get(classKey(row.courseKey, row.groupId));
+  const classOf = followed.of;
   const when = (date: string, minutes: number) =>
     `${formatDate(date, { weekday: "short", day: "numeric", month: "short" }, locale)} · ${formatMinutes(minutes)}`;
   const line = (parts: Array<string | null | false>) => capitalize(parts.filter(Boolean).join(" · "));
@@ -47,8 +47,10 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
   const changes = rows.changes.filter(classOf);
   const active = changesBySession(changes.filter((c) => c.revokedAt === null));
   // A withdrawn change is news only while nothing else is in force for that session.
-  const restored = new Map(changes.filter((c) => c.revokedAt !== null && !active.has(sessionKey(c)))
-    .sort((a, b) => a.updatedAt - b.updatedAt).map((c) => [sessionKey(c), c]));
+  const meeting = (c: ClassChange) => `${c.courseKey}|${c.kind}|${c.date}|${c.startMin}`;
+  const held = new Set([...active.values()].map(meeting));
+  const restored = new Map(changes.filter((c) => c.revokedAt !== null && !held.has(meeting(c)))
+    .sort((a, b) => a.updatedAt - b.updatedAt).map((c) => [meeting(c), c]));
   const terms: Semester[] = db.select().from(semesters).all()
     .map((s) => ({ ...s, weeks: JSON.parse(s.teachingWeeks) as string[] }));
   const views = new Map<number, ReturnType<typeof termView>>();
@@ -64,7 +66,8 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
     if (term) {
       let view = views.get(term.id);
       if (!view) views.set(term.id, view = termView(user, term));
-      const attended = view.week.find((e) => e.courseKey === change.courseKey && e.groupId === change.groupId
+      const linked = groupsOfEntries(view.week.map((e) => e.entryId));
+      const attended = view.week.find((e) => e.courseKey === change.courseKey && linked.get(e.entryId)?.has(change.groupId)
         && e.kind === change.kind && e.officialStartMin === change.startMin && e.officialDay === weekday(change.date));
       // A change to a lab slot the student does not attend is not theirs to hear about.
       if (change.revokedAt === null ? !view.applied.has(change.id) : !attended) continue;
@@ -88,7 +91,8 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
     const detail = status === "moved"
       ? [t.now(now), change.room && m.exams.card.room(change.room), t.was(was), professor, change.note, more]
       : status === "cancelled"
-        ? [was, professor, change.note, more]
+        // A class cancelled after being moved is named by the time students last had for it.
+        ? [now, professor, change.note, more]
         : [t.backOn(was), !change.cancelled && t.notOn(now), professor, more];
     // A moved class is shown where it is now, a restored one where it is again.
     const target = status === "moved" && change.newDate >= today ? change.newDate

@@ -10,10 +10,12 @@ import { isProfessorUid } from "./class-changes";
 import { calendarSlices, campusDate, instant, occurrenceKey } from "./calendar-timing";
 import { GoogleError } from "./google-api";
 import { equalField, fieldNames, googleBody, remoteFields } from "./google-event";
-import { forgetLink, linkKey, snapshot, sourceFields } from "./google-reconcile";
+import {
+  forgetLink, isClassUid, leftOutWeeks, linkKey, sameExclusions, sameSeries, snapshot, sourceFields, withoutWeeks,
+} from "./google-reconcile";
 import { addDays, daysBetween } from "./time";
 
-type Api = <T>(method: string, path: string, body?: unknown, etag?: string) => Promise<T>;
+export type Api = <T>(method: string, path: string, body?: unknown, etag?: string) => Promise<T>;
 const freshId = () => randomUUID().replaceAll("-", "");
 const gone = (e: unknown) => e instanceof GoogleError && (e.status === 404 || e.status === 410);
 
@@ -34,7 +36,7 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
   const db = getDb();
   const id = user.id;
   const all = db.select().from(googleEventLinks).where(eq(googleEventLinks.userId, id)).all();
-  const local = sourceFields(user, locale, all);
+  const { fields: local, items } = sourceFields(user, locale, all);
   const links = new Map(all.map(l => [l.uid, l]));
   const byId = new Map(all.map(l => [l.googleId, l]));
   const remote = new Map(inventory.map(e => [e.id, e]));
@@ -79,7 +81,9 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
     const hiddenInPoli = link.remote?.status === "cancelled" && !uid.startsWith("personal-") && !isProfessorUid(uid);
     if (!raw || hiddenInPoli) {
       if (current && current.status !== "cancelled") await remove(current);
-      if (!raw && !uid.startsWith("personal-")) db.transaction(() => forgetLink(id, link));
+      // A class the student deleted stays deleted while no date of it is left to publish.
+      const deletedClass = isClassUid(uid) && link.remote?.status === "cancelled";
+      if (!raw && !uid.startsWith("personal-") && !deletedClass) db.transaction(() => forgetLink(id, link));
       else if (link.remote?.status !== "cancelled") {
         db.update(googleEventLinks).set({ remote: { id: link.googleId, status: "cancelled" }, pending: null }).where(where).run();
       }
@@ -88,10 +92,14 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
 
     // Retain personalizations accepted before the student chose one-way, until edited in Poli.
     const overrides = { ...link.overrides };
-    for (const key of fieldNames) if (!equalField(key, raw, link.base)) delete overrides[key];
+    // When only the weeks left out of a series changed, the student's own time for it stays.
+    const keptTiming = overrides.timing && sameSeries(raw.timing, link.base.timing) ? overrides.timing : undefined;
+    for (const key of fieldNames) if (!(key === "timing" && keptTiming) && !equalField(key, raw, link.base)) delete overrides[key];
     const desired = { ...raw, ...overrides };
+    if (keptTiming) desired.timing = withoutWeeks(keptTiming, leftOutWeeks(items.get(uid)));
     if (current && current.status !== "cancelled" && current.etag === link.remote?.etag && !link.pending
-        && fieldNames.every(key => equalField(key, raw, link.base))) {
+        && fieldNames.every(key => equalField(key, raw, link.base))
+        && (!keptTiming || sameExclusions(desired.timing, current))) {
       active.set(link.googleId, desired);
       continue;
     }
@@ -115,7 +123,8 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
       for (const key of fieldNames) {
         if (equalField(key, desired, observed)) continue;
         // Google can normalize a value it accepted, such as a timezone or recurrence line.
-        if (prior && equalField(key, raw, link.base) && equalField(key, observed, prior) && !(link.pending && key in link.pending)) continue;
+        if (prior && equalField(key, raw, link.base) && equalField(key, observed, prior) && !(link.pending && key in link.pending)
+            && !(key === "timing" && keptTiming && !sameExclusions(desired.timing, observed.timing))) continue;
         Object.assign(patch, { [key]: desired[key] });
       }
       if (Object.keys(patch).length) {
@@ -149,7 +158,9 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
     const master = active.get(event.recurringEventId!)!;
     if (!event.originalStartTime) continue;
     const prior = priorInstances.get(event.id);
-    const timing = prior ? prior.start && prior.end ? remoteFields(prior).timing : null : occurrenceTiming(master.timing, event.originalStartTime);
+    // Nothing is put back on a date the series leaves out, such as a week a professor changed.
+    const scheduled = occurrenceTiming(master.timing, event.originalStartTime);
+    const timing = scheduled && prior ? prior.start && prior.end ? remoteFields(prior).timing : null : scheduled;
     if (!timing || prior?.status === "cancelled") {
       if (event.status !== "cancelled") await remove(event);
     } else {

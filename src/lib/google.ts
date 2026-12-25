@@ -8,10 +8,15 @@ import { settings } from "@/i18n/messages/settings";
 import type { User } from "./auth";
 import type { CalendarFields, GoogleEvent, GoogleSyncMode } from "./calendar-types";
 import { call, GoogleError, token } from "./google-api";
-import { equalField, fieldNames, googleBody } from "./google-event";
-import { acceptChanges, forgetLink, linkKey, snapshot, sourceFields } from "./google-reconcile";
-import { publishCalendar } from "./google-publish";
-import { TIME_ZONE } from "./time";
+import { equalField, fieldNames, googleBody, remoteFields } from "./google-event";
+import {
+  acceptChanges, forgetLink, isClassUid, leftOutWeeks, linkKey, sameExclusions, sameSeries, saveInstance, snapshot,
+  sourceFields, withoutWeeks, type Link, type SavedInstance,
+} from "./google-reconcile";
+import { publishCalendar, type Api } from "./google-publish";
+import { campusDate } from "./calendar-timing";
+import type { ExportItem } from "./export";
+import { TIME_ZONE, mondayOf } from "./time";
 
 export { appUrl, consentUrl, exchangeCode, googleConfigured, GoogleError } from "./google-api";
 const INTERVAL = 60_000;
@@ -19,6 +24,47 @@ const LEASE = 90_000;
 type Result = { events: number; calendarId: string };
 type EventPage = { items?: GoogleEvent[]; nextPageToken?: string; nextSyncToken?: string };
 const absent = (e: unknown) => e instanceof GoogleError && (e.status === 404 || e.status === 410);
+
+/**
+ * A per-date edit on a week a professor changed would show that class twice in Google. It is
+ * taken down there but kept here, and put back if the professor withdraws the change.
+ */
+async function syncReplacedInstances(userId: string, links: Link[], items: Map<string, ExportItem>,
+  pathFor: (googleId: string) => string, api: Api) {
+  const series = new Map(links.filter(l => isClassUid(l.uid) && l.remote?.status !== "cancelled").map(l => [l.googleId, l.uid]));
+  let writes = 0;
+  for (const row of getDb().select().from(googleExceptions).where(eq(googleExceptions.userId, userId)).all()) {
+    const item = items.get(series.get(row.parentId) ?? "");
+    let edit: SavedInstance = row.event;
+    if (!item || !edit.originalStartTime || edit.status === "cancelled") continue;
+    const hide = !!item.replacedWeeks?.includes(mondayOf(campusDate(edit.originalStartTime)));
+    if (hide === !!edit.hiddenByPoli) continue;
+    let body: object = { status: "cancelled" };
+    if (!hide) {
+      const fields: Record<string, unknown> = googleBody(remoteFields(edit), true);
+      delete fields.recurrence; // An instance has no repeat rule of its own.
+      body = { ...fields, status: "confirmed" };
+    }
+    const path = pathFor(row.googleId);
+    const asSaved = (event: GoogleEvent) => snapshot({ ...event, recurringEventId: row.parentId,
+      originalStartTime: event.originalStartTime ?? row.event.originalStartTime });
+    let written: GoogleEvent | undefined;
+    try {
+      try { written = await api<GoogleEvent>("PATCH", path, body, hide ? edit.etag : "*"); }
+      catch (e) {
+        if (!(e instanceof GoogleError) || e.status !== 412) throw e;
+        // The student edited this date since the download: that edit is the one to keep.
+        const latest = await api<GoogleEvent>("GET", path);
+        if (latest.status !== "cancelled") edit = asSaved(latest);
+        written = await api<GoogleEvent>("PATCH", path, body, latest.etag);
+      }
+      writes++;
+    } catch (e) { if (!absent(e)) throw e; }
+    const kept: SavedInstance = { ...edit, etag: written?.etag ?? edit.etag, hiddenByPoli: hide };
+    saveInstance(userId, row.googleId, !hide && written ? asSaved(written) : kept);
+  }
+  return writes;
+}
 
 async function syncAccount(id: string, requestLocale?: Locale): Promise<Result> {
   const db = getDb();
@@ -54,7 +100,7 @@ async function syncAccount(id: string, requestLocale?: Locale): Promise<Result> 
       }
       throw e;
     }
-    async function api<T>(method: string, path: string, body?: unknown, etag?: string) {
+    async function api<T>(method: string, path: string, body?: unknown, etag?: string): Promise<T> {
       guard();
       try { return await call<T>(access, method, path, body, etag); }
       finally { guard(); }
@@ -138,7 +184,7 @@ async function syncAccount(id: string, requestLocale?: Locale): Promise<Result> 
       });
       cursor = next;
       const links = db.select().from(googleEventLinks).where(eq(googleEventLinks.userId, id)).all();
-      const local = sourceFields(active, locale, links);
+      const { fields: local, items } = sourceFields(active, locale, links);
       const linked = new Set(links.map(l => l.uid));
       for (const [uid, fields] of local) {
         if (linked.has(uid)) continue;
@@ -152,7 +198,8 @@ async function syncAccount(id: string, requestLocale?: Locale): Promise<Result> 
         const fields = local.get(link.uid);
         try {
           if (!fields) {
-            if (link.remote?.status === "cancelled" && link.uid.startsWith("personal-")) continue;
+            // A class the student deleted stays deleted while no date of it is left to publish.
+            if (link.remote?.status === "cancelled" && (link.uid.startsWith("personal-") || isClassUid(link.uid))) continue;
             if (link.remote?.status !== "cancelled") {
               // Even a pending POST might have reached Google before the previous process exited.
               try { await api("DELETE", path, undefined, link.remote?.etag ?? "*"); }
@@ -172,11 +219,20 @@ async function syncAccount(id: string, requestLocale?: Locale): Promise<Result> 
             const changed: Partial<CalendarFields> = {};
             const overrides = { ...link.overrides };
             for (const key of fieldNames) {
+              // When only the weeks left out of a series changed, the student's own time for it stays.
+              if (key === "timing" && overrides.timing && sameSeries(fields.timing, link.base.timing)) {
+                const wanted = withoutWeeks(overrides.timing, leftOutWeeks(items.get(link.uid)));
+                if (!sameExclusions(wanted, link.remote)) changed.timing = wanted;
+                continue;
+              }
               if (equalField(key, fields, link.base)) continue;
               Object.assign(changed, { [key]: fields[key] });
               delete overrides[key];
             }
-            if (!Object.keys(changed).length) continue;
+            if (!Object.keys(changed).length) {
+              if (!equalField("timing", fields, link.base)) db.update(googleEventLinks).set({ base: { ...link.base, timing: fields.timing } }).where(where).run();
+              continue;
+            }
             db.update(googleEventLinks).set({ pending: changed }).where(where).run();
             const event = await api<GoogleEvent>("PATCH", path, googleBody(changed, true), link.remote.etag);
             db.update(googleEventLinks).set({ base: fields, pending: null, remote: snapshot(event), overrides }).where(where).run();
@@ -198,7 +254,7 @@ async function syncAccount(id: string, requestLocale?: Locale): Promise<Result> 
         }
       }
       if (raced) continue;
-      return finish(count);
+      return finish(count + await syncReplacedInstances(id, links, items, pathFor, api));
     }
     throw new GoogleError(t.tryAgain, 409, true);
   } catch (e) {

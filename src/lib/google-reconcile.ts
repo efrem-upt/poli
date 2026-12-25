@@ -2,21 +2,93 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { googleEventLinks, googleExceptions, personalEvents } from "@/db/schema";
-import type { CalendarFields, GoogleEvent } from "./calendar-types";
+import type { CalendarFields, CalendarTiming, GoogleEvent } from "./calendar-types";
 import { isProfessorUid } from "./class-changes";
-import { personalTimes } from "./calendar-timing";
+import { campusDate, instant, occurrenceKey, personalTimes, sameTiming } from "./calendar-timing";
 import type { Locale } from "@/i18n/config";
 import type { User } from "./auth";
-import { sourceItems } from "./export";
+import { sourceItems, startsInWeeks, type ExportItem } from "./export";
 import { equalField, fieldNames, localFields, remoteFields } from "./google-event";
+import { TIME_ZONE, mondayOf } from "./time";
 
 export type Link = typeof googleEventLinks.$inferSelect;
 export const linkKey = (userId: string, uid: string) => and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.uid, uid));
 const personalKey = (userId: string, id: number) => and(eq(personalEvents.userId, userId), eq(personalEvents.id, id));
 const personalId = (uid: string) => /^personal-(\d+)$/.test(uid) ? Number(uid.slice(9)) : undefined;
+/** The link of a weekly (or dated) class of the timetable, not of one week moved on its own. */
+export const isClassUid = (uid: string) => /^entry-\d+$/.test(uid);
+
+/**
+ * A stored per-date edit. `hiddenByPoli` marks one Poli took down in Google because a
+ * professor's change replaces that date: it is put back when the change is withdrawn.
+ */
+export type SavedInstance = GoogleEvent & { hiddenByPoli?: boolean };
+
+export function saveInstance(userId: string, googleId: string, event: SavedInstance) {
+  getDb().update(googleExceptions).set({ event })
+    .where(and(eq(googleExceptions.userId, userId), eq(googleExceptions.googleId, googleId))).run();
+}
+
+/* ───────────────────────────── The weeks left out of a series ───────────────────────────── */
+
+/** The weeks of a class that Poli publishes apart from its series. */
+export const leftOutWeeks = (item?: ExportItem) => [...(item?.replacedWeeks ?? []), ...(item?.movedWeeks ?? [])];
+
+const isExdate = (line: string) => /^EXDATE[;:]/i.test(line);
+
+/** The values of one EXDATE line, each with the `occurrenceKey` of what it leaves out. */
+function exdateValues(line: string, zone = TIME_ZONE) {
+  const colon = line.indexOf(":");
+  const timeZone = /;TZID=([^;]+)/i.exec(line.slice(0, colon))?.[1] ?? zone;
+  return line.slice(colon + 1).split(",").map(value => ({ value, key: value.length === 8
+    ? value.slice(0, 4) + "-" + value.slice(4, 6) + "-" + value.slice(6) : occurrenceKey({ dateTime: value, timeZone }) }));
+}
+
+/** The occurrences a series leaves out. */
+function exclusions(timing?: Partial<CalendarTiming> | null) {
+  return new Set((timing?.recurrence ?? []).filter(isExdate)
+    .flatMap(line => exdateValues(line, timing?.start?.timeZone).map(v => v.key)));
+}
+
+export function sameExclusions(a: Partial<CalendarTiming>, b: Partial<CalendarTiming>) {
+  const x = exclusions(a);
+  const y = exclusions(b);
+  return x.size === y.size && [...x].every(key => y.has(key));
+}
+
+/** The same start, end and repeat rule, whichever single dates are left out. */
+export function sameSeries(a: CalendarTiming, b: CalendarTiming) {
+  const rule = (t: CalendarTiming) => ({ ...t, recurrence: t.recurrence?.filter(line => !isExdate(line)) });
+  return sameTiming(rule(a), rule(b));
+}
+
+/** A series of the student's own without the weeks Poli publishes differently. */
+export function withoutWeeks(timing: CalendarTiming, weeks: string[]): CalendarTiming {
+  const starts = timing.recurrence?.length ? startsInWeeks(timing, weeks) : [];
+  if (!starts.length) return timing;
+  const zone = timing.start.timeZone ?? TIME_ZONE;
+  const line = timing.start.date
+    ? "EXDATE;VALUE=DATE:" + starts.map(s => s.date!.replaceAll("-", "")).join(",")
+    : "EXDATE;TZID=" + zone + ":" + starts.map(s => instant(s).setZone(zone).toFormat("yyyyMMdd'T'HHmmss")).join(",");
+  return { ...timing, recurrence: [...timing.recurrence!, line] };
+}
+
+function dropExclusions(timing: CalendarTiming, drop: (key: string) => boolean): CalendarTiming {
+  if (!timing.recurrence) return timing;
+  return { ...timing, recurrence: timing.recurrence.flatMap(line => {
+    if (!isExdate(line)) return [line];
+    const values = exdateValues(line, timing.start.timeZone);
+    const kept = values.filter(v => !drop(v.key));
+    if (kept.length === values.length) return [line];
+    return kept.length ? [line.slice(0, line.indexOf(":") + 1) + kept.map(v => v.value).join(",")] : [];
+  }) };
+}
+
+const weekOf = (key: string) => mondayOf(key.length === 10 ? key : campusDate({ dateTime: key }));
 
 export function sourceFields(user: User, locale: Locale, links: Link[]) {
-  const fields = new Map(sourceItems(user, locale).map(item => [item.uid, localFields(item)]));
+  const items = new Map(sourceItems(user, locale).map(item => [item.uid, item]));
+  const fields = new Map([...items].map(([uid, item]) => [uid, localFields(item)]));
   for (const link of links) {
     const local = fields.get(link.uid);
     // Changing Poli's export default must preserve reminders the student manages in Google.
@@ -24,7 +96,7 @@ export function sourceFields(user: User, locale: Locale, links: Link[]) {
       local.reminders = link.base.reminders;
     }
   }
-  return fields;
+  return { fields, items };
 }
 
 function personalPatch(fields: Partial<CalendarFields>) {
@@ -53,7 +125,7 @@ export function snapshot(e: GoogleEvent): GoogleEvent {
 export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[], full: boolean) {
   const db = getDb();
   const links = db.select().from(googleEventLinks).where(eq(googleEventLinks.userId, user.id)).all();
-  const sources = sourceFields(user, locale, links);
+  const { fields: sources, items } = sourceFields(user, locale, links);
   const byId = new Map(links.map(link => [link.googleId, link]));
   const byUid = new Map(links.map(link => [link.uid, link]));
   const received = new Set(events.map(e => e.id));
@@ -68,6 +140,17 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
     if (parentId) {
       const saved = snapshot({ ...event, recurringEventId: parentId, originalStartTime: event.originalStartTime ?? previousException?.event.originalStartTime });
       if (!saved.originalStartTime) continue;
+      const parent = byId.get(parentId);
+      // Cancelling a date Poli's series leaves out is Poli's doing, or Google following it,
+      // not the student deleting the class: their own edit of that date is kept.
+      if (event.status === "cancelled" && parent && isClassUid(parent.uid)) {
+        const prior: SavedInstance | undefined = previousException?.event;
+        if (prior?.hiddenByPoli && prior.etag === event.etag) continue;
+        if (exclusions(parent.remote).has(occurrenceKey(saved.originalStartTime))) {
+          if (prior && prior.status !== "cancelled") saveInstance(user.id, event.id, { ...prior, etag: event.etag, hiddenByPoli: true });
+          continue;
+        }
+      }
       db.insert(googleExceptions).values({ userId: user.id, googleId: event.id, parentId, event: saved })
         .onConflictDoUpdate({ target: [googleExceptions.userId, googleExceptions.googleId], set: { parentId, event: saved } }).run();
       continue;
@@ -134,6 +217,11 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
     for (const key of fieldNames) {
       if (link.pending && key in link.pending && equalField(key, link.pending, fields)) {
         // Google accepted an earlier write whose response was lost. Preserve any newer local edit.
+        // A write of the student's own series time, less some weeks, leaves it theirs.
+        if (key === "timing" && overrides.timing && sameSeries(link.pending.timing!, overrides.timing)) {
+          base.timing = current.timing;
+          continue;
+        }
         Object.assign(base, { [key]: link.pending[key] });
         delete overrides[key];
         continue;
@@ -150,6 +238,25 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
       if (id !== undefined && key !== "reminders") {
         Object.assign(changes, { [key]: fields[key] });
         Object.assign(base, { [key]: fields[key] });
+      } else if (key === "timing" && isClassUid(link.uid)) {
+        // Exclusions Poli wrote for changed weeks are not part of the series the student chose.
+        const own = exclusions(link.overrides?.timing);
+        const scheduledNow = exclusions(current.timing);
+        const weeks = new Set([
+          ...leftOutWeeks(items.get(link.uid)),
+          ...[...exclusions(link.base.timing)].filter(k => !scheduledNow.has(k)).map(weekOf),
+          ...(link.overrides?.timing ? [...exclusions(link.remote)].filter(k => !own.has(k)).map(weekOf) : []),
+        ]);
+        const chosen = dropExclusions(fields.timing, k => weeks.has(weekOf(k)) && !own.has(k));
+        const scheduled = dropExclusions(current.timing, k => weeks.has(weekOf(k)));
+        if (sameSeries(chosen, scheduled) && sameExclusions(chosen, scheduled)) {
+          // Back at Poli's time: the next upload writes Poli's exclusions over Google's.
+          delete overrides.timing;
+          base.timing = fields.timing;
+        } else {
+          overrides.timing = chosen;
+          base.timing = current.timing;
+        }
       } else {
         Object.assign(base, { [key]: current[key] });
         if (equalField(key, fields, current)) delete overrides[key];
@@ -161,6 +268,10 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
   }
   if (full) {
     for (const ex of exceptions) {
+      const parent = byId.get(ex.parentId);
+      const start = ex.event.originalStartTime;
+      // Google need not list a date the series leaves out: the student's edit of it is kept.
+      if (parent && isClassUid(parent.uid) && start && exclusions(parent.remote).has(occurrenceKey(start))) continue;
       if (!received.has(ex.googleId)) db.delete(googleExceptions).where(and(eq(googleExceptions.userId, user.id), eq(googleExceptions.googleId, ex.googleId))).run();
     }
   }

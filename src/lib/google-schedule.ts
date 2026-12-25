@@ -1,12 +1,12 @@
 import "server-only";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { googleEventLinks, googleExceptions } from "@/db/schema";
+import { googleEventLinks, googleExceptions, occurrenceOverrides } from "@/db/schema";
 import type { CalendarFields } from "./calendar-types";
 import { isProfessorUid } from "./class-changes";
 import { calendarSlices, campusDate, occurrenceKey, timingOf } from "./calendar-timing";
 import type { CalEvent } from "./schedule";
-import { addDays } from "./time";
+import { addDays, mondayOf } from "./time";
 
 function sourceUid(e: CalEvent) {
   // What a professor set has an identity of its own, apart from the weekly series.
@@ -75,6 +75,9 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
   const exceptions = db.select().from(googleExceptions).where(eq(googleExceptions.userId, userId)).all();
   const byParent = groupBy(exceptions, e => e.parentId);
   const groups = groupBy(raw, sourceUid);
+  // Weeks the student moved in Poli are shown on their own, not again by a series moved in Google.
+  const movedOnce = new Set(db.select().from(occurrenceOverrides).where(eq(occurrenceOverrides.userId, userId)).all()
+    .map(o => "entry-" + o.entryId + "|" + mondayOf(o.date)));
   for (const link of links) {
     // A student's Google edits never move or remove what a professor set.
     if (isProfessorUid(link.uid)) continue;
@@ -93,6 +96,7 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
         if (excluded.has(slice.occurrence)) continue;
         // The student's own change to a series does not bring back a week a professor changed.
         if (original.entryId && replaced(original.entryId, slice.date)) continue;
+        if (movedOnce.has(link.uid + "|" + mondayOf(slice.date))) continue;
         result.push(applyText({ ...original, ...slice, originalDate: undefined, moved: true, privateCalendarEdit: true,
           attendanceOccurrence: edits.timing.recurrence?.length ? slice.occurrence : undefined,
           id: original.seriesKey + ":" + slice.occurrence + ":" + slice.date }, edits));

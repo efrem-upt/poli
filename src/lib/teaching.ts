@@ -2,13 +2,12 @@ import "server-only";
 import { and, asc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
-  classChanges, courseEvents, courses, entries, entryGroups, googleEventLinks, googleExceptions, semesters,
-  teachingAssignments, userExtraCourses, users, type CourseEventType, type EntryKind,
+  classChanges, courseEvents, courses, entries, entryGroups, semesters, teachingAssignments, userExtraCourses, users,
+  type CourseEventType, type EntryKind,
 } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import type { User } from "./auth";
-import { campusDate } from "./calendar-timing";
-import { changesBySession, classKey, sessionKey, type ClassChange, type CourseEvent } from "./class-changes";
+import { changesBySession, groupsOfEntries, sessionKey, type ClassChange } from "./class-changes";
 import { queueGoogleSync } from "./google-worker";
 import { isPublicHoliday } from "./holidays";
 import { describeGroup, eventsBetween, followedClasses, teachingWeek, type Semester } from "./schedule";
@@ -20,10 +19,10 @@ import { addDays, daysBetween, mondayOf, nowLocal, occursInWeek, weekday } from 
  */
 
 export type TeachingErrorCode =
-  | "forbidden" | "noSession" | "past" | "holiday" | "time" | "term" | "students" | "title" | "notFound";
+  | "forbidden" | "noSession" | "past" | "holiday" | "time" | "term" | "students" | "slot" | "title" | "notFound";
 
 export class TeachingError extends Error {
-  constructor(readonly code: TeachingErrorCode) {
+  constructor(readonly code: TeachingErrorCode, readonly detail?: string) {
     super(code);
   }
 }
@@ -65,6 +64,9 @@ export interface RosterStudent {
 
 const termEnd = (s: Semester) => (s.examEnd && s.examEnd > s.endDate ? s.examEnd : s.endDate);
 
+/** The running term and those still to come. A class of a finished one opens nothing. */
+const live = (s: Semester) => s.isCurrent || termEnd(s) >= nowLocal().date;
+
 function describeClass(row: typeof teachingAssignments.$inferSelect, locale: Locale): TeachingClass | null {
   const found = getDb().select({ course: courses, semester: semesters }).from(courses)
     .innerJoin(semesters, eq(semesters.id, courses.semesterId))
@@ -87,10 +89,9 @@ function describeClass(row: typeof teachingAssignments.$inferSelect, locale: Loc
 /** The professor's classes of the running and coming terms. */
 export function classesOf(professor: Pick<User, "id" | "role">, locale: Locale = "en"): TeachingClass[] {
   if (professor.role !== "professor") return [];
-  const today = nowLocal().date;
   return getDb().select().from(teachingAssignments).where(eq(teachingAssignments.professorId, professor.id)).all()
     .flatMap((row) => describeClass(row, locale) ?? [])
-    .filter((c) => c.semester.isCurrent || termEnd(c.semester) >= today)
+    .filter((c) => live(c.semester))
     .sort((a, b) => a.courseName.localeCompare(b.courseName) || a.groupLabel.localeCompare(b.groupLabel) || a.kind.localeCompare(b.kind));
 }
 
@@ -100,19 +101,45 @@ export function requireClass(professor: Pick<User, "id" | "role">, assignmentId:
       .where(and(eq(teachingAssignments.id, assignmentId), eq(teachingAssignments.professorId, professor.id))).get()
     : undefined;
   const found = row && describeClass(row, locale);
-  if (!found) throw new TeachingError("forbidden");
+  if (!found || !live(found.semester)) throw new TeachingError("forbidden");
   return found;
 }
 
-/** The students who follow this class, through their own group or as an extra course. */
-export function classRoster(cls: Pick<TeachingClass, "courseKey" | "groupId">): RosterStudent[] {
+/** The published timetable entries of a class, in its term. */
+function classEntries(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind" | "semester">) {
+  return getDb().select({ entry: entries }).from(entryGroups)
+    .innerJoin(entries, eq(entries.id, entryGroups.entryId))
+    .innerJoin(courses, eq(courses.id, entries.courseId))
+    .where(and(eq(entryGroups.groupId, cls.groupId), eq(courses.key, cls.courseKey), eq(entries.kind, cls.kind), eq(entries.semesterId, cls.semester.id)))
+    .all().map((row) => row.entry);
+}
+
+/** The class's own group and every group that shares one of its meetings (a lecture, a lab slot). */
+function classGroups(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind" | "semester">): number[] {
+  const linked = groupsOfEntries(classEntries(cls).map((e) => e.id));
+  return [...new Set([cls.groupId, ...[...linked.values()].flatMap((groups) => [...groups])])];
+}
+
+/** The other groups whose students attend these meetings too, named for the professor. */
+export function sharedWith(cls: TeachingClass, locale: Locale = "en"): string[] {
+  return classGroups(cls).filter((id) => id !== cls.groupId)
+    .flatMap((id) => describeGroup(id, locale)?.label ?? [])
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+/**
+ * The students this class reaches: those who follow it through their own group or as an
+ * extra course, and those of other groups who attend one of its meetings.
+ */
+export function classRoster(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind" | "semester">): RosterStudent[] {
   const db = getDb();
+  const groups = classGroups(cls);
   const extra = db.select({ id: userExtraCourses.userId }).from(userExtraCourses)
-    .where(eq(userExtraCourses.groupId, cls.groupId)).all().map((r) => r.id);
+    .where(inArray(userExtraCourses.groupId, groups)).all().map((r) => r.id);
   return db.select().from(users)
-    .where(and(ne(users.role, "professor"), or(eq(users.groupId, cls.groupId), extra.length ? inArray(users.id, extra) : undefined)))
+    .where(and(ne(users.role, "professor"), or(inArray(users.groupId, groups), extra.length ? inArray(users.id, extra) : undefined)))
     .all()
-    .filter((u) => u.onboardedAt && followedClasses(u).has(classKey(cls.courseKey, cls.groupId)))
+    .filter((u) => u.onboardedAt && followedClasses(u).of(cls))
     .map((u) => ({ id: u.id, name: u.name, email: u.email }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -120,18 +147,14 @@ export function classRoster(cls: Pick<TeachingClass, "courseKey" | "groupId">): 
 /** The dates on which the published timetable holds this class. */
 export function publishedSessions(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind" | "semester">, from: string, to: string): PublishedSession[] {
   const { semester } = cls;
-  const rows = getDb().select({ entry: entries }).from(entryGroups)
-    .innerJoin(entries, eq(entries.id, entryGroups.entryId))
-    .innerJoin(courses, eq(courses.id, entries.courseId))
-    .where(and(eq(entryGroups.groupId, cls.groupId), eq(courses.key, cls.courseKey), eq(entries.kind, cls.kind), eq(entries.semesterId, semester.id)))
-    .all();
+  const rows = classEntries(cls);
   const first = from > semester.startDate ? from : semester.startDate;
   const last = to < termEnd(semester) ? to : termEnd(semester);
   const sessions: PublishedSession[] = [];
   for (let date = first; date <= last; date = addDays(date, 1)) {
     if (isPublicHoliday(date)) continue;
     const n = date <= semester.endDate ? teachingWeek(semester, date) : null;
-    for (const { entry } of rows) {
+    for (const entry of rows) {
       if (entry.day !== weekday(date) || !occursInWeek(entry.weeks, n, mondayOf(date))) continue;
       sessions.push({
         entryId: entry.id, date, startMin: entry.startMin, endMin: entry.endMin,
@@ -142,20 +165,32 @@ export function publishedSessions(cls: Pick<TeachingClass, "courseKey" | "groupI
   return sessions.sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }
 
-/** Active changes and events of a class, each with the student it is for, if only one. */
-export function classArrangements(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind">, from: string) {
+const meetingKey = (s: { date: string; startMin: number }) => `${s.date}|${s.startMin}`;
+
+/**
+ * Active changes and events of a class, each with the student it is for, if only one.
+ * Another group's assignment can have set something for a meeting the two share: those
+ * rows are shown here too, as this class's own.
+ */
+export function classArrangements(cls: TeachingClass, from: string) {
   const db = getDb();
-  const changes = db.select({ row: classChanges, student: users.name }).from(classChanges)
+  const groups = classGroups(cls);
+  const meetings = new Set(publishedSessions(cls, cls.semester.startDate, termEnd(cls.semester)).map(meetingKey));
+  const found = db.select({ row: classChanges, student: users.name }).from(classChanges)
     .leftJoin(users, eq(users.id, classChanges.studentId))
-    .where(and(eq(classChanges.courseKey, cls.courseKey), eq(classChanges.groupId, cls.groupId), eq(classChanges.kind, cls.kind), isNull(classChanges.revokedAt)))
-    .orderBy(asc(classChanges.date), asc(classChanges.startMin)).all()
-    .filter(({ row }) => row.date >= from || row.newDate >= from)
-    .map(({ row, student }) => ({ ...row, student }));
+    .where(and(eq(classChanges.courseKey, cls.courseKey), inArray(classChanges.groupId, groups), eq(classChanges.kind, cls.kind), isNull(classChanges.revokedAt)))
+    .orderBy(asc(classChanges.date), asc(classChanges.startMin), asc(classChanges.updatedAt)).all()
+    .filter(({ row }) => (row.date >= from || row.newDate >= from) && (row.groupId === cls.groupId || meetings.has(meetingKey(row))));
+  // One per meeting and audience: the later one, as students see it.
+  const changes = [...new Map(found.map(({ row, student }) => [
+    `${meetingKey(row)}|${row.studentId ?? ""}`, { ...row, groupId: cls.groupId, student },
+  ])).values()];
   const events = db.select({ row: courseEvents, student: users.name }).from(courseEvents)
     .leftJoin(users, eq(users.id, courseEvents.studentId))
-    .where(and(eq(courseEvents.courseKey, cls.courseKey), eq(courseEvents.groupId, cls.groupId), eq(courseEvents.kind, cls.kind), isNull(courseEvents.revokedAt)))
+    .where(and(eq(courseEvents.courseKey, cls.courseKey), inArray(courseEvents.groupId, groups), eq(courseEvents.kind, cls.kind), isNull(courseEvents.revokedAt)))
     .orderBy(asc(courseEvents.date), asc(courseEvents.startMin)).all()
-    .filter(({ row }) => row.date >= from)
+    // Another group's tests are that class's, unless this professor added them.
+    .filter(({ row }) => row.date >= from && (row.groupId === cls.groupId || row.professorId === cls.professorId))
     .map(({ row, student }) => ({ ...row, student }));
   return { changes, events };
 }
@@ -213,28 +248,9 @@ function targets(roster: RosterStudent[], studentIds: string[] | null): string[]
   return ids;
 }
 
-/**
- * Sends the students' Google copies the new state: their own edits to single classes on
- * these dates give way, and the next sync runs right away.
- */
-function refreshCalendars(userIds: string[], dates: { entryId: number; date: string }[] = []) {
-  const db = getDb();
-  for (const userId of userIds) {
-    for (const entryId of new Set(dates.map((d) => d.entryId))) {
-      const link = db.select().from(googleEventLinks)
-        .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.uid, `entry-${entryId}`))).get();
-      if (!link) continue;
-      const changed = new Set(dates.filter((d) => d.entryId === entryId).map((d) => d.date));
-      const mine = and(eq(googleExceptions.userId, userId), eq(googleExceptions.parentId, link.googleId));
-      for (const exception of db.select().from(googleExceptions).where(mine).all()) {
-        const start = exception.event.originalStartTime;
-        if (start && changed.has(campusDate(start))) {
-          db.delete(googleExceptions).where(and(mine, eq(googleExceptions.googleId, exception.googleId))).run();
-        }
-      }
-    }
-    queueGoogleSync(userId);
-  }
+/** Sends the students' Google copies the new state right away. */
+function refreshCalendars(userIds: string[]) {
+  for (const userId of userIds) queueGoogleSync(userId);
 }
 
 export interface SessionChange {
@@ -250,79 +266,168 @@ export interface SessionChange {
   following?: boolean;
 }
 
+export interface ChangeResult {
+  /** The published dates that now have this change. */
+  dates: string[];
+  /** Of those, the dates left without the class because the new day holds none. */
+  skipped: number;
+  /** Later dates left alone: the professor had cancelled them. */
+  kept: number;
+  /** The students the change is for. */
+  reached: string[];
+  /** Students who keep an arrangement made for them alone. */
+  own: string[];
+}
+
 /**
  * Moves or cancels a class on one date, or on that date and all following ones. The
  * published timetable is not rewritten: each affected date gets a change of its own.
- * Returns how many dates were changed.
  */
-export function changeSession(professor: User, assignmentId: number, input: SessionChange): number {
+export function changeSession(professor: User, assignmentId: number, input: SessionChange): ChangeResult {
   const cls = requireClass(professor, assignmentId);
   const roster = classRoster(cls);
   const students = targets(roster, input.studentIds);
   const matching = publishedSessions(cls, input.date, input.date).filter((s) => s.startMin === input.startMin);
   if (!matching.length) throw new TeachingError("noSession");
-  if (input.date < nowLocal().date) throw new TeachingError("past");
+  const today = nowLocal().date;
+  const arrangements = classArrangements(cls, input.date < today ? input.date : today).changes;
+  /** What is in force for one date and one audience. */
+  const inForce = (date: string, studentId: string | null) => {
+    const rows = arrangements.filter((c) => c.date === date && c.startMin === input.startMin);
+    return rows.find((c) => c.studentId === studentId) ?? rows.find((c) => c.studentId === null);
+  };
+  let following = !!input.following;
+  if (input.date < today) {
+    // The published day has passed, but the class was moved to one still ahead.
+    const pending = (studentId: string | null) => {
+      const change = inForce(input.date, studentId);
+      return !!change && !change.cancelled && change.newDate >= today;
+    };
+    if (!(students ?? [null]).every(pending)) throw new TeachingError("past");
+    following = false;
+  }
   if (input.to) checkTarget(cls, input.to.date, input.to.startMin, input.to.endMin);
 
+  // A lab slot is attended only by those who chose it.
   const slot = new Set(matching.map((s) => s.entryId));
-  const sessions = input.following
+  const slotOnly = matching.every((s) => s.isSlotOption);
+  let attending = roster;
+  if (slotOnly) {
+    const chose = new Set(getDb().select().from(users).where(inArray(users.id, roster.map((s) => s.id))).all()
+      .filter((u) => { const followed = followedClasses(u); return [...slot].some((id) => followed.attends(id)); })
+      .map((u) => u.id));
+    attending = roster.filter((s) => chose.has(s.id));
+    const elsewhere = roster.filter((s) => students?.includes(s.id) && !chose.has(s.id));
+    if (elsewhere.length) throw new TeachingError("slot", elsewhere.map((s) => s.name).join(", "));
+  }
+
+  // The weekly slot can be split over several entries (rooms, parity, dated meetings).
+  const sessions = following
     ? publishedSessions(cls, input.date, termEnd(cls.semester))
-      .filter((s) => s.startMin === input.startMin && weekday(s.date) === weekday(input.date) && slot.has(s.entryId))
+      .filter((s) => s.startMin === input.startMin && weekday(s.date) === weekday(input.date)
+        && (slot.has(s.entryId) || (!slotOnly && !s.isSlotOption)))
     : matching;
   const shift = input.to ? daysBetween(input.date, input.to.date) : 0;
+  const teaches = (date: string) => date <= cls.semester.endDate && teachingWeek(cls.semester, date) !== null;
+  // Following dates keep their own published room unless the professor chose another.
+  const given = clean(input.to?.room, 100);
+  const room = following && given === matching[0].room ? null : given;
   const note = clean(input.note, 500);
   const now = Date.now();
   // Parallel published entries at the same time are one session to change.
   const dates = new Map(sessions.map((s) => [s.date, s]));
+  const others = [...groupsOfEntries([...new Set(sessions.map((s) => s.entryId))]).values()]
+    .flatMap((groups) => [...groups]).filter((id) => id !== cls.groupId);
+  const changed = new Set<string>();
+  const skipped = new Set<string>();
+  const kept = new Set<string>();
 
   getDb().transaction((tx) => {
-    for (const session of dates.values()) {
-      const newDate = addDays(session.date, shift);
-      // A week whose new day is a holiday, or past the end of term, does not hold the class.
-      const cancelled = !input.to || isPublicHoliday(newDate) || newDate > termEnd(cls.semester);
+    for (const [date, published] of dates) {
+      const newDate = addDays(date, shift);
+      // A week whose new day holds no classes (a holiday, a break, after the term) does not hold this one.
+      const nowhere = isPublicHoliday(newDate) || newDate > termEnd(cls.semester)
+        || (date !== input.date && teaches(date) && !teaches(newDate));
       for (const studentId of students ?? [null]) {
+        const current = inForce(date, studentId);
+        // A date the professor cancelled stays cancelled when the weeks around it move.
+        if (input.to && date !== input.date && current?.cancelled && !current.auto) {
+          kept.add(date);
+          continue;
+        }
+        const cancelled = !input.to || nowhere;
+        // Where students expected the class until now, which is what a cancellation is about.
+        const expected = !input.to && current && !current.cancelled ? current : null;
         const values = {
-          professorId: professor.id, cancelled, note, updatedAt: now,
-          newDate: cancelled ? session.date : newDate,
-          newStartMin: cancelled ? session.startMin : input.to!.startMin,
-          newEndMin: cancelled ? session.endMin : input.to!.endMin,
-          room: cancelled ? null : clean(input.to!.room, 100),
+          professorId: professor.id, cancelled, auto: !!input.to && cancelled, note, updatedAt: now,
+          newDate: cancelled ? expected?.newDate ?? date : newDate,
+          newStartMin: cancelled ? expected?.newStartMin ?? input.startMin : input.to!.startMin,
+          newEndMin: cancelled ? expected?.newEndMin ?? published.endMin : input.to!.endMin,
+          room: cancelled ? null : room,
         };
-        const same = and(
-          eq(classChanges.courseKey, cls.courseKey), eq(classChanges.groupId, cls.groupId), eq(classChanges.kind, cls.kind),
-          eq(classChanges.date, session.date), eq(classChanges.startMin, session.startMin),
+        const meeting = and(
+          eq(classChanges.courseKey, cls.courseKey), eq(classChanges.kind, cls.kind),
+          eq(classChanges.date, date), eq(classChanges.startMin, input.startMin),
           studentId ? eq(classChanges.studentId, studentId) : isNull(classChanges.studentId),
           isNull(classChanges.revokedAt),
         );
+        // One row per meeting: this replaces what another group's assignment had set.
+        if (others.length) tx.delete(classChanges).where(and(meeting, inArray(classChanges.groupId, others))).run();
+        const same = and(meeting, eq(classChanges.groupId, cls.groupId));
         if (tx.select({ id: classChanges.id }).from(classChanges).where(same).get()) {
           tx.update(classChanges).set(values).where(same).run();
         } else {
           tx.insert(classChanges).values({
-            ...values, courseKey: cls.courseKey, groupId: cls.groupId, kind: cls.kind, studentId,
-            date: session.date, startMin: session.startMin,
+            ...values, courseKey: cls.courseKey, groupId: cls.groupId, kind: cls.kind, studentId, date, startMin: input.startMin,
           }).run();
         }
+        changed.add(date);
+        if (values.auto) skipped.add(date);
       }
     }
   });
-  refreshCalendars(students ?? roster.map((s) => s.id), sessions);
-  return dates.size;
+  refreshCalendars(students ?? roster.map((s) => s.id));
+  const own = students ? [] : arrangements.flatMap((c) =>
+    c.studentId && c.student && c.startMin === input.startMin && changed.has(c.date) ? [c.student] : []);
+  return {
+    dates: [...changed].sort(),
+    skipped: skipped.size,
+    kept: kept.size,
+    reached: students ?? attending.map((s) => s.id),
+    own: [...new Set(own)].sort((a, b) => a.localeCompare(b)),
+  };
 }
 
-/** Takes a change back: the session is as published again. */
-export function revokeChange(professor: User, assignmentId: number, changeId: number) {
+/**
+ * Takes changes back: the sessions are as published again. A date that has passed cannot
+ * be given back, so those are refused (move or cancel a class still pending instead).
+ */
+export function revokeChanges(professor: User, assignmentId: number, changeIds: number[]) {
   const cls = requireClass(professor, assignmentId);
   const db = getDb();
-  const where = and(
-    eq(classChanges.id, changeId), eq(classChanges.courseKey, cls.courseKey), eq(classChanges.groupId, cls.groupId),
-    eq(classChanges.kind, cls.kind), isNull(classChanges.revokedAt),
-  );
-  const change = db.select().from(classChanges).where(where).get();
-  if (!change) throw new TeachingError("notFound");
+  const visible = new Map(classArrangements(cls, cls.semester.startDate).changes.map((c) => [c.id, c]));
+  const rows = [...new Set(changeIds)].map((id) => visible.get(id));
+  if (!rows.length || rows.some((row) => !row)) throw new TeachingError("notFound");
+  const today = nowLocal().date;
+  if (rows.some((row) => row!.date < today)) throw new TeachingError("past");
+  const groups = classGroups(cls);
   const now = Date.now();
-  db.update(classChanges).set({ revokedAt: now, updatedAt: now }).where(where).run();
-  refreshCalendars(change.studentId ? [change.studentId] : classRoster(cls).map((s) => s.id));
+  db.transaction((tx) => {
+    for (const row of rows) {
+      tx.update(classChanges).set({ revokedAt: now, updatedAt: now }).where(and(
+        eq(classChanges.courseKey, cls.courseKey), inArray(classChanges.groupId, groups), eq(classChanges.kind, cls.kind),
+        eq(classChanges.date, row!.date), eq(classChanges.startMin, row!.startMin),
+        row!.studentId ? eq(classChanges.studentId, row!.studentId) : isNull(classChanges.studentId),
+        isNull(classChanges.revokedAt),
+      )).run();
+    }
+  });
+  const students = rows.every((row) => row!.studentId) ? rows.map((row) => row!.studentId!) : classRoster(cls).map((s) => s.id);
+  refreshCalendars([...new Set(students)]);
 }
+
+export const revokeChange = (professor: User, assignmentId: number, changeId: number) =>
+  revokeChanges(professor, assignmentId, [changeId]);
 
 export interface NewCourseEvent {
   type: CourseEventType;
@@ -360,14 +465,13 @@ export function addCourseEvent(professor: User, assignmentId: number, input: New
 export function revokeCourseEvent(professor: User, assignmentId: number, eventId: number) {
   const cls = requireClass(professor, assignmentId);
   const db = getDb();
-  const where = and(
-    eq(courseEvents.id, eventId), eq(courseEvents.courseKey, cls.courseKey), eq(courseEvents.groupId, cls.groupId),
+  const event = db.select().from(courseEvents).where(and(
+    eq(courseEvents.id, eventId), eq(courseEvents.courseKey, cls.courseKey), inArray(courseEvents.groupId, classGroups(cls)),
     eq(courseEvents.kind, cls.kind), isNull(courseEvents.revokedAt),
-  );
-  const event: CourseEvent | undefined = db.select().from(courseEvents).where(where).all().map((e) => ({ ...e, professor: null }))[0];
-  if (!event) throw new TeachingError("notFound");
+  )).get();
+  if (!event || (event.groupId !== cls.groupId && event.professorId !== professor.id)) throw new TeachingError("notFound");
   const now = Date.now();
-  db.update(courseEvents).set({ revokedAt: now, updatedAt: now }).where(where).run();
+  db.update(courseEvents).set({ revokedAt: now, updatedAt: now }).where(eq(courseEvents.id, event.id)).run();
   refreshCalendars(event.studentId ? [event.studentId] : classRoster(cls).map((s) => s.id));
 }
 

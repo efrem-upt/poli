@@ -14,7 +14,7 @@ import { semesterOverview } from "../semester-overview";
 import { clearStudyPlan, proposeStudyPlan, saveStudyPlan, studyBlocks } from "../study-plan";
 import { DAY_NAMES, addDays, describeWeeks, formatMinutes, nowLocal, weekday } from "../time";
 import { courseMatcher } from "./course-match";
-import { brief, dated, fold, isDate, num, parseClock, professorWeeks, span, str, studentCourses, weekSet, type AssistantTool } from "./toolkit";
+import { brief, dated, fold, isDate, num, ownEntryNamed, parseClock, professorWeeks, span, str, studentCourses, weekSet, type AssistantTool } from "./toolkit";
 
 /** Tools about studying: which labs run this week, making up a missed lab, the exam study plan, attendance. */
 
@@ -258,14 +258,15 @@ export const STUDY_TOOLS: AssistantTool[] = [
       const kind = str(input.kind);
       const start = parseClock(input.start);
       const day = eventsBetween(ctx.user, input.date, input.date);
-      const means = q ? courseMatcher(q, [...studentCourses(ctx.user), ...day.filter((e) => e.type !== "personal")]) : () => true;
-      let hits = day.filter(
-        (e) =>
-          means(e) &&
-          // "exam" also finds a professor's test: students use the two words for the same thing.
-          (!kind || e.kind === kind || (kind === "exam" && e.type === "exam")) &&
-          (start === undefined || e.startMin === start),
-      );
+      const known = q ? [...studentCourses(ctx.user), ...day.filter((e) => e.type !== "personal")] : [];
+      const means = q ? courseMatcher(q, known) : () => true;
+      // "exam" also finds a professor's test: students use the two words for the same thing.
+      const asked = (e: (typeof day)[number]) =>
+        (!kind || e.kind === kind || (kind === "exam" && e.type === "exam")) && (start === undefined || e.startMin === start);
+      let hits = day.filter((e) => means(e) && asked(e));
+      // With no class meant, the student's own entry named after the course ("Study: Analiza matematica") is.
+      const own = ownEntryNamed(q, known);
+      if (!hits.length && q) hits = day.filter((e) => e.type === "personal" && own(e.title) && asked(e));
       if (input.all_that_day === true) hits = day.filter((e) => e.type === "class");
       else if (!q && !kind && start === undefined) return { error: "Say which class: its course name, kind or start time.", that_day: day.map(brief) };
       if (!hits.length) return { error: `Nothing matching in the student's calendar on ${dated(input.date)}.`, that_day: day.map(brief) };
@@ -298,8 +299,11 @@ export const STUDY_TOOLS: AssistantTool[] = [
       const course = str(input.course);
       const records = attendanceRecords(user.id);
       const { goals, available } = attendanceGoalOverview(user, currentSemester(), locale ?? user.locale ?? "ro");
-      const matches = course ? courseMatcher(course, [...studentCourses(user), ...goals, ...available]) : () => true;
-      const summary = summarizeAttendance(records.filter(matches));
+      const known = course ? [...studentCourses(user), ...goals, ...available] : [];
+      const matches = course ? courseMatcher(course, known) : () => true;
+      // Marks on the student's own entries named after the course count too, as mark_attendance writes them.
+      const own = ownEntryNamed(course ?? "", known);
+      const summary = summarizeAttendance(records.filter((r) => matches(r) || (!!course && r.kind === "personal" && own(r.title))));
       return {
         marked: summary.attended + summary.missed,
         attended: summary.attended,

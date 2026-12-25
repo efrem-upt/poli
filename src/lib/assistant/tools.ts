@@ -27,7 +27,8 @@ import {
   type CalEvent,
   type WeekEntry,
 } from "../schedule";
-import { DAY_NAMES, addDays, formatMinutes, isDatedMeeting, nowLocal, weekday } from "../time";
+import { DAY_NAMES, addDays, dayName, formatMinutes, isDatedMeeting, nowLocal, weekday } from "../time";
+import { kindLabel } from "../kinds";
 import { matchGroups, saveContact, SAVED_NAME_MAX } from "../saved-contacts";
 import { tentativeTimesFor } from "../group-events";
 import { listPeople, personBusy } from "../people";
@@ -38,7 +39,7 @@ import { STUDY_TOOLS } from "./tools-study";
 import { cardForLookup } from "./reply-card";
 import { courseMatcher, exactCourseMatcher, type CourseName } from "./course-match";
 import {
-  brief, canMovePersonalInChat, fold, isDate, modelResult, num, parseClock, professorRefusal, professorWeeks, str, strList, studentCourses, weekSet,
+  brief, canMovePersonalInChat, dated, fold, isDate, modelResult, num, ownEntryNamed, parseClock, professorRefusal, professorWeeks, str, strList, studentCourses, weekSet, words,
   type AssistantTool, type ToolContext,
 } from "./toolkit";
 
@@ -253,11 +254,13 @@ const CORE_TOOLS: AssistantTool[] = [
       const kind = str(input.kind);
       const all = eventsBetween(user, from, to < addDays(from, 31) ? to : addDays(from, 31));
       // A course's exact name or acronym means that course; anything else is part of a title.
-      const course = query ? exactCourseMatcher(query, [...studentCourses(user), ...all.filter((e) => e.type !== "personal")]) : null;
+      const known = query ? [...studentCourses(user), ...all.filter((e) => e.type !== "personal")] : [];
+      const course = query ? exactCourseMatcher(query, known) : null;
       // The student's own entry may name the course too, such as "PC tutoring" or a study block.
+      const own = ownEntryNamed(query, known);
       const named = (e: CalEvent) => course
-        ? course(e) || (e.type === "personal" && fold(e.title).split(/[^a-z0-9]+/).includes(query))
-        : fold(e.title).includes(query);
+        ? course(e) || (e.type === "personal" && own(e.title))
+        : fold(e.title).includes(query) || own(e.title);
       const events = all.filter((e) => (!kind || e.kind === kind || e.type === kind) && (!query || named(e)));
       return moveOptions(events, input.new_date, input.new_start, input.new_end);
     },
@@ -597,13 +600,14 @@ const CORE_TOOLS: AssistantTool[] = [
       let event: CalEvent | undefined;
       if (/^(next|urm[aă]tor)/i.test(wanted)) {
         const now = nowLocal();
-        event = eventsBetween(user, now.date, addDays(now.date, 14)).find(
+        // A year ahead: the next one can be past a long break or the exam session.
+        event = eventsBetween(user, now.date, addDays(now.date, 365)).find(
           (e) => e.place && (e.date > now.date || e.endMin > now.minutes),
         );
-        place = event?.place ?? null;
+        if (!event) return { error: "No class or exam with a room to go to is coming up.", none_coming_up: true };
+        place = event.place;
       } else {
         const db = getDb();
-        const words = (s: string) => ` ${fold(s).split(/[^a-z0-9]+/).filter(Boolean).join(" ")} `;
         const q = words(wanted);
         // Whole words or their beginnings: "AC" is the AC building, not the "ac" inside "Facultatea".
         const names = (text: string) => q.trim() !== "" && words(text).includes(q.trim().length < 3 ? q : q.trimEnd());
@@ -623,6 +627,8 @@ const CORE_TOOLS: AssistantTool[] = [
         // Nothing names this place: it is taken to be in the student's own faculty building.
         ...(place.guessed ? { position_is_guessed: true } : {}),
         event: event ? brief(event) : undefined,
+        // `start` and `leave_by` are times alone, which read as today's.
+        ...(event && event.date !== nowLocal().date ? { not_today: `It is on ${dated(event.date)}: say the day with any time.` } : {}),
       };
       if (!location) {
         return {
@@ -674,6 +680,7 @@ const CORE_TOOLS: AssistantTool[] = [
         course: { type: "string", description: "Course name or acronym." },
         kind: { type: "string", enum: ["course", "seminar", "lab", "project", "other"], description: "Only this activity type." },
         weekday: { type: "number", description: "Only the occurrence on this weekday (1 = Monday … 7 = Sunday)." },
+        language: { type: "string", enum: ["ro", "en"], description: "Language of the student's question, for day and activity names." },
       },
       required: ["course"],
     },
@@ -684,13 +691,15 @@ const CORE_TOOLS: AssistantTool[] = [
       if (!hits.length) return { error: "No matching class in the timetable." };
       const today = nowLocal().date;
       const set = new Map(hits.map((e) => [e, professorWeeks(ctx.user.id, e).filter((c) => !c.cancelled && c.newDate >= today)]));
-      const describe = (e: WeekEntry) => `${e.title} (${e.kind}) ${DAY_NAMES[e.day]} ${formatMinutes(e.startMin)}`;
+      const describe = (e: WeekEntry) => (input.language === "ro"
+        ? `${e.title} (${kindLabel(e.kind, "ro").toLowerCase()}) ${dayName(e.day, "ro")} ${formatMinutes(e.startMin)}`
+        : `${e.title} (${e.kind}) ${DAY_NAMES[e.day]} ${formatMinutes(e.startMin)}`);
       // Hiding the weekly class would take a session moved for the whole group along with it.
       const held = (e: WeekEntry) => set.get(e)!.find((c) => c.studentId === null);
       const kept = hits.filter(held);
       const free = hits.filter((e) => !held(e));
       const keptList = kept.map((e) => ({ class: describe(e), ...weekSet(held(e)!) }));
-      if (!free.length) return { ...professorRefusal(held(kept[0])!.professor, ctx.locale), kept: keptList };
+      if (!free.length) return { ...professorRefusal(held(kept[0])!.professor, isLocale(input.language) ? input.language : ctx.locale), kept: keptList };
       for (const e of free) upsertOverride(ctx.user.id, e.entryId, { hidden: true });
       ctx.changed = true;
       // What was moved for this student alone stays visible however the weekly class is set.

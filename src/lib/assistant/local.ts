@@ -10,7 +10,8 @@ import { examAudience } from "../exam-audience";
 import { kindLabel } from "../kinds";
 import { practicalsToShow } from "../labs";
 import { currentSemester, eventsBetween, studentWeek } from "../schedule";
-import { DAY_NAMES, addDays, dayName, formatDate, formatDateRange, formatMinutes, mondayOf, nowLocal, weekday } from "../time";
+import { DAY_NAMES, addDays, capitalize, dayName, formatDate, formatDateRange, formatMinutes, mondayOf, nowLocal, weekday } from "../time";
+import type { CourseName } from "./course-match";
 import { runTool, type ToolContext } from "./tools";
 import { isDate, parseClock, studentCourses } from "./toolkit";
 
@@ -113,8 +114,46 @@ const LEADS_TO_COURSE = /^(?:la|for|de|pentru)$/;
 const AFTER_EXAM = new RegExp(`\\b(?:${EXAM_WORDS})(?:\\s+(?:meu|mea|mele|mei))?\\s+$`);
 const NOT_A_COURSE = new RegExp(`^(?:${MONTH}|exams?|examen\\w*|tests?|teste(?:le)?|testul|partial(?:e|ul|ele)?|sesiune\\w*|session|lab|labs|laborator\\w*|laboratoare\\w*|seminar\\w*|proiect|proiectul|proiectele|project|lecture|lectures|final\\w*|marire|mariri|reexaminar\\w*|recuper\\w*|moment\\w*|toate|toti|tot|schedule|timetable|orar\\w*|date|dates|data|time|room|hall|sala|ora|orele|zi|ziua|day|week|month|saptaman\\w*|semester|semestr\\w*|summer|winter|vara|iarna|restant\\w*|group|grupa|grupei|semigrup\\w*|year|anul|an|faculty|facultate\\w*|university|universitate\\w*|course|cursul|curs|subject|materia|disciplina|the|my|me|a|o|un|una|unei|unui|any|all|some|each|fiecare|our|your|this|that|next|last|end|start|sfarsit\\w*|inceput\\w*|when|what|which|where|ce|cat|cate|care|meu|mea|mei|mele|nostru|noastra|held|tinut\\w*|on|at|in|pe|is|are|do|does|have|has|of|and|si|it|tomorrow|today|now|maine|azi|astazi|poimaine|acest\\w*|asta|urmato\\w*|viitor\\w*|dat|sustinut|trecut|promovat|invatat|pregatit)$`);
 
-/** Asking how, or whether one can, hide something: "how do I hide PC?", "cum ascund PC?". Not "can you hide PC?". */
-const ASKS_HOW_TO_HIDE = /\b(?:how (?:do|can|could|would|should|might) (?:i|we|you|one)|how (?:i|we) (?:can|could|do|would|should)|how to|what (?:happens )?(?:if|when) (?:i|we)|am i (?:able|allowed) to|(?:can|could|may|should|do) (?:i|we)(?! (?:ask|get) you\b)|(?:a|any|the) way to|is it possible to|where (?:do|can) i|cum|unde|pot|putem|se poate)\b[^.!?,;]*?\b(?:hide|remove|drop|delete|ascund(?:e|em|eti)?|ascunzi|scot|scoti|scoate(?:m|ti)?|sterg(?:e|em|eti)?|stergi|elimin(?:a|i|am|ati)?)\b/;
+/** Asking how, or whether one can, do what follows: "how do I …", "cum …". Not "can you …". */
+const ASKS_HOW = /\b(?:how (?:do|can|could|would|should|might) (?:i|we|you|one)|how (?:i|we) (?:can|could|do|would|should)|how to|(?:how|what) (?:does|will|would)|what (?:happens )?(?:if|when) (?:i|we)|am i (?:able|allowed) to|(?:can|could|may|should|do) (?:i|we)(?! (?:ask|get) you\b)|(?:a|any|the) way to|is it possible to|where (?:do|can) i|ce (?:face|se intampla)|cum|unde|pot|putem|se poate)\b[^.!?,;]*?\b/.source;
+/** "how do I hide PC?", "cum ascund PC?". */
+const ASKS_HOW_TO_HIDE = new RegExp(`${ASKS_HOW}(?:hide|remove|drop|delete|ascund(?:e|em|eti)?|ascunzi|scot|scoti|scoate(?:m|ti)?|sterg(?:e|em|eti)?|stergi|elimin(?:a|i|am|ati)?)\\b`);
+/** The ways of saying "restore". As when restoring, "anulez" must say what it undoes. */
+const RESTORE_VERBS = [
+  "restore|unhide|undo|reset|revert",
+  "(?:bring|put)(?: [a-z0-9]+){0,3} back",
+  // "get back to A204" is the way there.
+  "get(?! (?:to|from|there|here|back)\\b)(?: [a-z0-9]+){1,3} back(?! (?:to|home)\\b)",
+  "show(?: [a-z0-9]+){1,3} again",
+  "restaur(?:ez|ezi|a|am|ati|eaza)|resetez|resetezi|reseteaza|restabil(?:esc|esti|este|i|im|iti)|readuc(?:e|em|eti)?|reafis(?:ez|ezi|a|am|ati)",
+  "(?:aduc(?:e|em|eti)?|pun(?:e|em|eti)?)(?:[ -][a-z0-9]+){0,4} (?:inapoi|la loc)",
+  "anul(?:ez|ezi|a|am|ati|eaza)(?=\\s+(?:(?:o|toate|tot|ultim\\w+)\\s+)?(?:modificar|schimbar|mutar|ascunder)\\w*|\\s+(?:tot|toate)\\b)",
+].join("|");
+/** "how do I restore PC?", "cum restaurez PC?". */
+const ASKS_HOW_TO_RESTORE = new RegExp(`${ASKS_HOW}(${RESTORE_VERBS})\\b`);
+/** What tells a question about restoring classes from one about, say, a password. */
+const RESTORABLE = /\b(?:hidden|changes?|modificar\w*|schimbar\w*|mutar\w*|timetable|schedule|orar\w*)\b/;
+/** Nothing in particular is named: "how do I undo?", "how does restore all work?", "how do I bring it back?". */
+const NOTHING_NAMED = /^(?:[\s?!.]|(?:all|everything|it|them|this|that|tot|toate|do|work)\b)*$/;
+
+/** Polite words that may open a request. */
+const OPENING = "^(?:(?:hey|ok|okay|please|pls|can you|could you|would you|i (?:need|want) to|i['’]?d like to|i would like to)[\\s,]+)*";
+/** A request to put something new in the calendar, which takes the calendar's own form. "se programează" asks when. */
+const ASKS_TO_ADD = new RegExp([
+  "\\b(?:add(?! up\\b)|create|adauga|adaugi|adaug|adaugati|creeaza|creez|(?<!se )programeaza)\\b",
+  // "schedule a meeting", "schedule gym on Friday", but not "schedule for Friday" or "schedule changes".
+  `${OPENING}schedule (?:an?\\b|(?!(?:for|on|at|of|in|from|is|today|tonight|tomorrow|next|this|change\\w*|please|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\\b)[a-z].*\\b(?:at|on|today|tonight|tomorrow|next)\\b)`,
+  `${OPENING}(?:book|plan|set(?: up)?) (?:an?|my) (?:new )?(?:meeting|event|appointment|reminder|alarm)\\b`,
+  "^(?:new (?:event|meeting|reminder)|eveniment nou)\\b",
+  "\\b(?:remind me to|aminteste[- ]mi sa|noteaza(?:[- ]mi)? ca|fa(?:[- ]mi)? un (?:eveniment|memento)|(?:seteaza|pune)(?:[- ]mi)? (?:un |o )?(?:memento|reminder|alarma))\\b",
+  "\\b(?:put|pune|trece)\\b.*\\b(?:calendar|calendarul|orar|orarul)\\b",
+].join("|"));
+/** Requests with those words that are about something else: free time, restoring, contacts, other calendars. */
+const NOT_AN_EVENT = new RegExp([
+  "\\b(?:free|liber[aei]?|back|inapoi|google|outlook|icloud|ical\\w*|apple calendar|(?:to|on|pe|in) (?:my )?(?:phone|telefon\\w*))\\b",
+  "\\b(?:add|create|adauga|adaug|adaugi)\\s+(?:(?:a|an|un|o|my|the|new)\\s+)*(?:friends?|contacts?|contacte?|coleg\\w*|prieten\\w*)\\b",
+  "\\b(?:to (?:my )?(?:contacts|friends)|(?:in|la) (?:lista de )?(?:contacte|prieteni))\\b",
+].join("|"));
 /** "poți să ascunzi PC?": the "you" forms of those verbs, which make a request only after such words. */
 const ASKS_YOU_TO_HIDE = /(?<!\bnu (?:mai )?)\b(?:poti|puteti|(?:ai|ati) putea|vrei|vreti|vreau|te rog|va rog)\b(?:[\s,-]+(?:sa|te rog|va rog|mi|imi|il|l|o|le|si|tu))*[\s-]+(?:ascunzi|ascundeti|scoti|scoateti|stergi|stergeti|elimini|eliminati)\b/;
 /** Words for what can be hidden from a timetable, when no course of the student's is named. */
@@ -152,12 +191,23 @@ function namesOwnEvent(q: string, userId: string, course: { title: string; abbr:
 }
 
 function looksEnglish(text: string): boolean {
-  return /\b(what|when|where|which|how|who|do i|am i|is it|my|the|tomorrow|today|week|exam|free|please|write|tell me|show me)\b/.test(fold(text));
+  return /\b(what|when|where|which|how|who|do i|am i|is it|my|the|tomorrow|today|week|exam|free|please|write|tell me|show me|add|hide|unhide|remove|drop|restore|undo|move|reschedule|schedule|create|remind)\b/.test(fold(text));
 }
 
-function isRomanian(text: string): boolean {
+/** The language of the request. A course's name says nothing next to English words: "Hide Fizică" is English. */
+function isRomanian(text: string, courses: CourseName[]): boolean {
+  const titles = new Set(courses.flatMap((c) => fold(c.title).split(/[^a-z0-9]+/)));
+  const acronyms = new Set(courses.map((c) => fold(c.abbr ?? "")));
+  // An acronym counts as one when typed in capitals: "CE" is a course, "ce" is "what".
+  const said = text.normalize("NFC").split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => !(word === word.toUpperCase() && acronyms.has(fold(word))));
   // Only words that cannot be English ("am" and "sala" would misfire on "When am I…").
-  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|poimaine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|ascund|ascunzi|poti|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partialul|partiale)\b/.test(fold(text));
+  const other = said.filter((word) => !titles.has(fold(word)));
+  const marked = (word: string) => /[ăâîșşțţ]/i.test(word);
+  return other.some(marked)
+    // "scoate Fizică" has nothing else to go by.
+    || (said.some(marked) && !looksEnglish(other.join(" ")))
+    || /\b(ce|unde|cand|azi|astazi|maine|poimaine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|ascund|ascunzi|poti|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partialul|partiale|adauga|adaug)\b/.test(fold(said.join(" ")));
 }
 
 function mentionedDate(raw: string, today: string) {
@@ -196,6 +246,11 @@ function clockTime(hour: string, minutes = "00", half?: string) {
   const value = `${h}:${minutes}`;
   return h < 24 && parseClock(value) !== undefined ? value : undefined;
 }
+
+/** How a block of the study plan is called, in English and Romanian. */
+const STUDY_BLOCK = /\b(?:study (?:block|session)s?|(?:bloc(?:ul|uri|urile)?|sesiune(?:a)?|sesiuni(?:le)?|repriz(?:a|e|ele)) de (?:studiu|invatat|invatare)|invatatul|repriz(?:a|e|ele))\b/;
+/** In "repriza de învățat la AM" the "la" leads to the course, not to where the block goes. */
+const STUDY_OF = new RegExp(`\\b(studiu|invatat\\w*|invatare|repriz\\w+) (?:de )?(?:la|pentru) (?!\\d|(?:ora|${WEEKDAY}|azi|astazi|maine|poimaine)\\b)`, "g");
 
 function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   const t = assistant[locale];
@@ -251,9 +306,16 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   // "ședința din cămin" also names "Ședință cămin".
   const bare = query.replace(/\b(?:de|din)\b/g, " ").replace(/\s+/g, " ").trim();
   if (!result.events?.length && !result.cannot_move_set_by_professor?.length && bare && bare !== query) result = choose(asked = bare);
+  // "my Analiza matematica study block" is the student's own "Study: Analiza matematica (1/6)".
+  const studied = query.replace(STUDY_BLOCK, " ").replace(/\s+/g, " ").trim()
+    .replace(/^(?:(?:de|din)(?: |$))+|(?:(?:^| )(?:de|din))+$/g, "");
+  if (!result.events?.length && !result.cannot_move_set_by_professor?.length && studied && studied !== query) result = choose(asked = studied, "personal");
   if (!result.events?.length) {
     const fixed = result.cannot_move_set_by_professor?.[0];
     if (fixed) return t.professor.set(fixed.set_by_professor);
+    // Only when nothing was found: "studiu la bibliotecă" can also be the entry's own name.
+    const meant = text.replace(STUDY_OF, "$1 de ");
+    if (meant !== text) return movePicker(meant, ctx, locale);
     // With a "test" of their own in the calendar, the student may only need to name it better.
     return ASKS_EXAM.test(source) && !hasOwnTest(ctx.user.id) ? t.basic.fixedExam : t.basic.noMove;
   }
@@ -289,7 +351,7 @@ function line(e: Any, locale: Locale): string {
 export function askLocal(message: string, ctx: ToolContext): string {
   const q = fold(message);
   // A question with no telling word ("scrie-mi o poezie") is answered in the interface language.
-  const ro = isRomanian(message) || ((ctx.locale ?? ctx.user.locale) === "ro" && !looksEnglish(message));
+  const ro = isRomanian(message, studentCourses(ctx.user)) || ((ctx.locale ?? ctx.user.locale) === "ro" && !looksEnglish(message));
   const locale = ro ? "ro" : "en";
   const { basic, professor, cards } = assistant[locale];
   const holidayLine = (h: PublicHoliday) => basic.holiday(formatDate(h.date, { day: "numeric", month: "long" }, locale), h.name);
@@ -346,8 +408,18 @@ export function askLocal(message: string, ctx: ToolContext): string {
   const aboutAnEvent = () => /\b(?:event|eveniment|evenimentul)\b/.test(q)
     || (/\b(?:events|evenimente\w*)\b/.test(q) && !/\b(?:hide|ascun[dz]\w*)\b/.test(q)) || namesOwnEvent(q, ctx.user.id, course);
 
-  // "How do I hide PC?" asks for the way, so nothing is changed. Other things are removed
-  // elsewhere ("cum elimin un contact?").
+  // "How do I hide PC?" and "cum restaurez PC?" ask for the way, so nothing is changed. Other
+  // things are removed elsewhere ("cum elimin un contact?").
+  // A course is looked for among all of them: a hidden one is not in the week.
+  const asksToRestore = ASKS_HOW_TO_RESTORE.exec(q);
+  if (asksToRestore && !ASKS_EXAM.test(about)) {
+    // What the question names: inside the verb ("bring my bag back") and after it.
+    const object = asksToRestore[1].replace(/^\S+|(?:back|again|inapoi|la loc)$/g, "") + q.slice(asksToRestore.index + asksToRestore[0].length);
+    if (course || HIDEABLE.test(q) || RESTORABLE.test(q) || NOTHING_NAMED.test(object)
+      || studentCourses(ctx.user).some((c) => words.has(fold(c.abbr ?? "")) || fold(c.title).split(/[^a-z0-9]+/).some((part) => part.length >= 4 && words.has(part)))) {
+      return basic.howToRestore;
+    }
+  }
   if (ASKS_HOW_TO_HIDE.test(q) && !ASKS_EXAM_OR_SESSION.test(about)) {
     if (aboutAnEvent()) return basic.deleteEvent;
     if (course || HIDEABLE.test(q)) return basic.howToHide;
@@ -373,12 +445,12 @@ export function askLocal(message: string, ctx: ToolContext): string {
     // With everything named also excepted there is nothing to hide.
     if (course && !(spared.length && !kinds.length)) {
       const day = DAY_WORDS.find(([{ source }]) => new RegExp(`\\b(?:on|de|pe)\\s+${source}|${source}['’]s\\b`).test(q))?.[1];
-      const results = (kinds.length ? kinds : [undefined]).map((kind) => runTool("hide_class", { course: course.title, kind, weekday: day }, ctx) as Any);
+      const results = (kinds.length ? kinds : [undefined]).map((kind) => runTool("hide_class", { course: course.title, kind, weekday: day, language: locale }, ctx) as Any);
       const hidden = results.flatMap((r) => r.hidden ?? []);
       const kept = results.flatMap((r) => r.kept_because_a_professor_set_a_session ?? r.kept ?? []);
       if (!hidden.length) {
         const [first] = results;
-        return first.set_by_professor ? professor.set(first.set_by_professor) : first.error;
+        return first.set_by_professor ? professor.set(first.set_by_professor) : t(first.error, "Nu am găsit o asemenea oră în orarul tău.");
       }
       return t(`Hidden from your timetable: ${hidden.join("; ")}. Say "restore ${course.abbr ?? course.title}" to undo.`, `Am ascuns din orarul tău: ${hidden.join("; ")}. Spune „restaurează ${course.abbr ?? course.title}" pentru a reveni.`)
         + (kept.length ? ` ${professor.kept(kept.map((k: Any) => k.class).join(", "))}` : "");
@@ -386,7 +458,8 @@ export function askLocal(message: string, ctx: ToolContext): string {
   }
   // "Anulează" only undoes what it says it does: "anulează cursul" is not a request to bring classes back.
   const restore = /\b(?:restore|undo|reset|restaureaza|reseteaza|restabileste|anuleaza(?=\s+(?:(?:toate|tot|ultim\w+)\s+)?(?:modificar|schimbar|mutar|ascunder)\w*|\s+(?:tot|toate)\b))\b(.*)/.exec(q);
-  if (restore && !ASKS_EXAM.test(about)) {
+  // Nor is "did you restore PC?" a request, or a how-to question about something else.
+  if (restore && !asksToRestore && !/^(?:did|does|has|is|was|why|de ce)\b/.test(q) && !ASKS_EXAM.test(about)) {
     // What is left once the words around a course's name are gone; nothing left means everything.
     const which = restore[1].replace(/[?!.,;]+/g, " ").replace(/\b(?:please|te rog|va rog|hidden|ascuns\w*)\b/g, " ").replace(/\s+/g, " ").trim()
       .replace(/^(?:(?:all|everything|tot|toate|my|the|for|of|to|lab\w*|laborator\w*|seminar\w*|lecture|class(?:es)?|curs(?:ul|uri|urile|ului)?|modificar\w*|schimbar\w*|mutar\w*|ascunder\w*|de|la|pentru|din)(?: |$))+/, "")
@@ -398,6 +471,9 @@ export function askLocal(message: string, ctx: ToolContext): string {
     ];
     return r.needs_confirmation ? basic.restoreAll : basic.restored(r.restored);
   }
+
+  // Said so here, or "add gym on Friday" would be answered with Friday's schedule.
+  if (ASKS_TO_ADD.test(about) && !/^(?:did|does|has|is|was|why|de ce|what (?:did|does|has))\b/.test(q) && !NOT_AN_EVENT.test(q)) return basic.cannotAdd;
 
   // "Do I have lab this week?" and "is it an odd week?" — the classic first-year questions.
   if (/\b(lab|labs|laborator|laboratoare|laboratorul|seminar|seminare|odd|even|para|impara|paritate|what week|week is it|ce saptamana|a cata saptamana)\b/.test(q) && !ASKS_EXAM.test(q)) {
@@ -489,23 +565,30 @@ export function askLocal(message: string, ctx: ToolContext): string {
       .replace(/\b(?:to|la|spre|for|the|a|an|my|next|de|al|following|urmato\w*|class|classes|lecture|lab\w*|laborator\w*|seminar\w*|curs\w*|ora|materia)\b|[^a-z0-9]+/g, " ").trim();
     let destination = there ? /\b(?:sala|room|to|la|spre)\s+([a-z]{0,5}\s?\d{1,4}[a-z]{0,2})\b/.exec(q)?.[1] ?? "next" : object;
     let session = "";
+    // A time alone reads as today's: any other day is named, with its date from a week ahead.
+    const on = (day: string) => day === now.date ? "" : day < addDays(now.date, 7) ? `${dayName(weekday(day), locale)} `
+      : `${capitalize(formatDate(day, undefined, locale))}, `;
+    const none = t("I don't see a class or exam with a room coming up.", "Nu văd nicio oră sau examen cu sală care să urmeze.");
     if (ofCourse || (later && there && destination === "next")) {
       const kind = KIND_WORDS.find(([re]) => re.test(about))?.[1];
-      const upcoming = eventsBetween(ctx.user, later ? date : now.date, later ? date : addDays(now.date, 14)).filter((e) => e.type === "class"
+      // A year ahead when no day was named: the next one can be past a long break.
+      const upcoming = eventsBetween(ctx.user, later ? date : now.date, later ? date : addDays(now.date, 365)).filter((e) => e.type === "class"
         && (!ofCourse || e.title === course.title) && (e.date > now.date || e.endMin > now.minutes));
       // "curs" is any class as well as a lecture: a lecture if there is one.
       const next = upcoming.find((e) => !kind || e.kind === kind) ?? (kind === "course" && !ofCourse ? upcoming[0] : undefined);
+      if (!next && !later) return none;
       if (!next?.room) return unknown;
       destination = next.room;
-      session = `${next.title}, ${next.date === now.date ? "" : `${dayName(weekday(next.date), locale)} `}${formatMinutes(next.startMin)}`;
+      session = `${next.title}, ${on(next.date)}${formatMinutes(next.startMin)}`;
     }
     let r = runTool("get_directions", { destination }, ctx) as Any;
     // "B418 for PC": the room is what comes before "for".
     const [room] = destination.split(/ (?:for|pentru) /);
     if (r.position_is_guessed && room !== destination && ROOM_CODE.test(room)) r = runTool("get_directions", { destination: (destination = room) }, ctx) as Any;
+    if (r.none_coming_up) return none;
     // Anything unrecognised is placed in the student's own faculty, which only a room's code justifies.
     if (r.error || (r.position_is_guessed && destination !== "next" && !ROOM_CODE.test(destination))) return unknown;
-    const what = session || (r.event ? `${r.event.title}, ${r.event.start}` : "");
+    const what = session || (r.event ? `${r.event.title}, ${on(r.event.date)}${r.event.start}` : "");
     const head = what ? `${what} — ` : "";
     const place = `${r.position_is_guessed ? t("probably ", "probabil ") : ""}${r.destination}`;
     if (!r.location_shared) {

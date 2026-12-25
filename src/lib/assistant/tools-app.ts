@@ -272,9 +272,10 @@ export const APP_TOOLS: AssistantTool[] = [
       let event: ReturnType<typeof brief> | undefined;
       if (!to || /^(next|urm[aă]tor)/i.test(to)) {
         const now = nowLocal();
-        const next = eventsBetween(ctx.user, now.date, addDays(now.date, 14)).find((e) =>
+        // A year ahead, as get_directions: the next one can be past a long break.
+        const next = eventsBetween(ctx.user, now.date, addDays(now.date, 365)).find((e) =>
           (e.type === "class" || e.type === "exam") && (e.date > now.date || e.startMin >= now.minutes));
-        if (!next) return { error: "No upcoming class or exam in the next two weeks." };
+        if (!next) return { error: "No class or exam is coming up." };
         if (!next.room) return { error: "The room has not been published for the next class or exam.", for_class: brief(next) };
         to = next.room;
         building = next.place?.name;

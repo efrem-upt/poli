@@ -465,7 +465,8 @@ export function CampusPage({
               className={`field flex min-w-0 flex-1 items-center gap-2 text-left ${startLabel ? "" : "text-slate-500"}`}
             >
               <MapPin size={16} className="shrink-0 text-brand-600" aria-hidden />
-              <span id="campus-start-value" className="min-w-0 flex-1 truncate">
+              {/* Wraps: on one line, a long label widened the whole page on a narrow screen. */}
+              <span id="campus-start-value" className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 {startLabel ?? t.planner.chooseStart}
               </span>
               <ChevronDown size={15} aria-hidden />

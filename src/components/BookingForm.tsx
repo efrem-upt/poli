@@ -19,23 +19,29 @@ function BookingTime({ slot, earliestReply }: { slot: FreeSlot; earliestReply: s
   const [duration, setDuration] = useState(String(Math.min(60, slot.endMin - initial)));
   const [deadline, setDeadline] = useState<string | null>(null);
   const [hours, minutes] = start.split(":").map(Number);
-  const room = slot.endMin - hours * 60 - minutes;
+  const startMin = hours * 60 + minutes; // NaN while the field is not filled in.
+  const room = slot.endMin - startMin;
   const startsAt = `${slot.date}T${start}`;
+  // A start outside the window would leave the other fields with limits that nothing can meet,
+  // so they get none and the start field says what is wrong.
+  const outside = startMin < slot.startMin || startMin >= slot.endMin;
+  const problem = outside ? t.startOutside(windowLabel(slot)) : "";
   return (
     <>
       <input type="hidden" name="date" value={slot.date} />
       <div className="grid gap-3 sm:grid-cols-2">
         <label><span className="label">{t.startTime}</span>
           <input name="start" type="time" className="field" required value={start} onChange={(e) => setStart(e.target.value)}
-            min={formatMinutes(slot.startMin)} max={formatMinutes(slot.endMin - 1)} />
+            ref={(input) => input?.setCustomValidity(problem)} min={formatMinutes(slot.startMin)} max={formatMinutes(slot.endMin - 1)} />
         </label>
         <label><span className="label">{t.duration}</span>
           <input name="duration" type="number" className="field" value={duration} onChange={(e) => setDuration(e.target.value)}
-            min={1} max={Number.isFinite(room) ? room : undefined} required />
+            min={1} max={outside || Number.isNaN(room) ? undefined : room} required />
         </label>
+        {problem && <p role="alert" className="text-sm text-red-700 sm:col-span-2">{problem}</p>}
       </div>
       <label className="block"><span className="label">{t.deadline}</span>
-        <input name="deadline" type="datetime-local" className="field" min={earliestReply} max={startsAt}
+        <input name="deadline" type="datetime-local" className="field" min={earliestReply} max={startsAt < earliestReply ? undefined : startsAt}
           value={deadline ?? startsAt} onChange={(e) => setDeadline(e.target.value)} required />
       </label>
     </>

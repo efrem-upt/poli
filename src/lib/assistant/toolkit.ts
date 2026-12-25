@@ -14,7 +14,7 @@ import { meetingsOf } from "../meetings";
 import { courseChoices, currentSemester, type CalEvent, type WeekEntry } from "../schedule";
 import { DAY_NAMES, addDays, capitalize, formatDate, formatMinutes, nowLocal, weekday } from "../time";
 import type { AssistantChoice, AssistantLink, StoredPreview } from "./choices";
-import type { CourseName } from "./course-match";
+import { exactCourseMatcher, type CourseName } from "./course-match";
 import type { ReplyCard } from "./reply-card";
 
 /** Types and small parsers shared by every group of assistant tools. */
@@ -81,6 +81,19 @@ export function parseClock(v: unknown): number | undefined {
 }
 
 export const fold = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+/** Folded words between spaces, so that `includes` finds whole words only. */
+export const words = (s: string) => ` ${fold(s).split(/[^a-z0-9]+/).filter(Boolean).join(" ")} `;
+
+/**
+ * Whether the title of the student's own entry ("Study: Analiză matematică (1/6)", "PC tutoring") names
+ * what the query means: its words, or the full name of the course it names exactly. Whole words only:
+ * "AM" is not inside "Programare".
+ */
+export function ownEntryNamed(query: string, known: readonly CourseName[]): (title: string) => boolean {
+  const course = exactCourseMatcher(query, known);
+  const phrases = [query, ...(course ? known.filter(course).map((c) => c.title) : [])].map(words);
+  return (title) => phrases.some((phrase) => words(title).includes(phrase));
+}
 
 /** A date as the model should read it back: "Wednesday 2026-11-25". */
 export const dated = (date: string) => `${DAY_NAMES[weekday(date)]} ${date}`;

@@ -229,11 +229,11 @@ describe("asking how to hide is not asking to hide", () => {
 describe("hiding and restoring one activity (33)", () => {
   it.each([
     ["Hide PC lab", "(lab)"],
-    ["ascunde laboratorul de PC", "(lab)"],
+    ["ascunde laboratorul de PC", "(laborator)"],
     ["drop the PC lab", "(lab)"],
-    ["ascunde laboratorul de la cursul de PC", "(lab)"],
+    ["ascunde laboratorul de la cursul de PC", "(laborator)"],
     ["hide the PC lecture", "(course)"],
-    ["ascunde cursul de PC", "(course)"],
+    ["ascunde cursul de PC", "(curs)"],
     ["ascunde seminarul de so", "(seminar)"],
     ["hide so lab", "(lab)"],
   ])("%s", (message, kind) => {
@@ -371,7 +371,8 @@ describe("what else the fixes have to keep working", () => {
   ] as const)("leaves alone what was excepted: %s", (message, kinds) => {
     const { reply } = ask(message);
     expect(hidden()).toBe(kinds.length);
-    for (const kind of kinds) expect(reply).toContain(`(${kind})`);
+    const romanian = { course: "curs", seminar: "seminar", lab: "laborator" };
+    for (const kind of kinds) expect(reply).toContain(`(${reply.startsWith("Am ") ? romanian[kind] : kind})`);
   });
 
   it.each(["restore the hidden classes", "restore hidden classes", "restaurează orele ascunse"])("restores everything: %s", (message) => {
@@ -403,5 +404,135 @@ describe("dates near the turn of the year (47)", () => {
 
   it("still reads '2 noi' as a date", () => {
     expect(ask("ce am pe 2 noi").reply).toContain("noiembrie");
+  });
+});
+
+describe("a study block asked for by its course", () => {
+  it.each([
+    "move my Programarea calculatoarelor study block to Friday at 10",
+    "move my study block for Programarea calculatoarelor to Friday at 10",
+    "move Study: Programarea calculatoarelor to Friday at 10",
+    "mută sesiunea de studiu de Programarea calculatoarelor pe vineri la 10",
+    "move my PC study block to Friday at 10",
+    "mută repriza de învățat de Programarea calculatoarelor pe vineri la 10",
+    "mută repriza de învățat la Programarea calculatoarelor pe vineri la 10",
+    "mută repriza de învățat de la PC pe vineri la 10",
+    "mută învățatul pentru PC pe vineri la 10",
+    "mută sesiunea de învățare de PC pe vineri la 10",
+  ])("%s", (message) => {
+    expect(ask(message).preview).toBe("2026-11-27 10:00");
+  });
+
+  it("still finds an entry whose own name says where the studying is", () => {
+    getDb().insert(personalEvents).values({ userId: user.id, title: "Grup de studiu la bibliotecă", date: "2026-11-24", startMin: 960, endMin: 1020 }).run();
+    expect(ask("mută grup de studiu la bibliotecă pe vineri la 10").preview).toBe("2026-11-27 10:00");
+  });
+});
+
+describe("asking how to restore is not asking to restore", () => {
+  it.each([
+    ["how do I restore PC?", "en"],
+    ["can I undo the changes?", "en"],
+    ["how can I bring PC back?", "en"],
+    ["cum restaurez PC?", "ro"],
+    ["cum anulez modificările?", "ro"],
+    ["pot să readuc PC?", "ro"],
+    ["how do I get PC back?", "en"],
+    ["how can I put it back?", "en"],
+    ["how does restore work?", "en"],
+    ["what does restore PC do?", "en"],
+    ["cum aduc înapoi PC?", "ro"],
+    ["cum pun la loc laboratorul de PC?", "ro"],
+  ] as const)("%s", (message, locale) => {
+    ask("hide PC lab");
+    expect(ask(message).reply).toBe(messages[locale].assistant.basic.howToRestore);
+    expect(hidden()).toBe(1);
+  });
+
+  it("still restores when asked to", () => {
+    ask("hide PC lab");
+    ask("can you restore PC?");
+    expect(hidden()).toBe(0);
+  });
+
+  it.each(["how do I reset my password?", "cum resetez parola?", "did you restore PC?", "how do I get my bag back?"])("is not about hidden classes: %s", (message) => {
+    ask("hide PC lab");
+    const { reply } = ask(message);
+    expect([messages.en.assistant.basic.howToRestore, messages.ro.assistant.basic.howToRestore]).not.toContain(reply);
+    expect(reply).not.toMatch(/timetable change|din orar/);
+    expect(hidden()).toBe(1);
+  });
+});
+
+describe("adding an event is not a schedule question", () => {
+  it.each([
+    ["Add gym on 15 January 2027 at 18:00", "en"],
+    ["how do I add an event?", "en"],
+    ["schedule a meeting tomorrow at 5pm", "en"],
+    ["adaugă sală vineri la 18", "ro"],
+    ["pune în calendar sport mâine", "ro"],
+    ["schedule gym on Friday at 5", "en"],
+    ["I need to schedule a meeting tomorrow", "en"],
+    ["set a reminder tomorrow at 8", "en"],
+    ["add a meeting with my friends tomorrow", "en"],
+    ["amintește-mi să sun mâine", "ro"],
+    ["notează că am dentist mâine", "ro"],
+  ] as const)("%s", (message, locale) => {
+    expect(ask(message).reply).toBe(messages[locale].assistant.basic.cannotAdd);
+  });
+
+  it.each([
+    "what is my schedule tomorrow?", "când se programează examenele?", "when am I free to add gym on Friday?", "schedule for Friday", "schedule changes this week",
+    "amintește-mi ce am mâine", "add a friend", "adaugă un coleg", "add to Google Calendar", "add up my classes this week",
+  ])("answers as before: %s", (message) => {
+    const { reply } = ask(message);
+    expect(reply).not.toContain("calendar de aici");
+    expect(reply).not.toContain("to your calendar here");
+  });
+});
+
+describe("the way to a next class that is not today", () => {
+  it.each([
+    ["where is my next class?", "Programarea calculatoarelor, Tuesday 08:00"],
+    ["unde e următorul curs?", "Programarea calculatoarelor, Marți 08:00"],
+  ])("names the day: %s", (message, start) => {
+    vi.setSystemTime(new Date("2026-11-23T15:00:00Z"));
+    expect(ask(message).reply.startsWith(start)).toBe(true);
+  });
+
+  it.each([
+    ["where is my next class?", "Analiză matematică, Monday 11 January, 14:00"],
+    ["where is my PC lecture?", "Programarea calculatoarelor, Tuesday 12 January, 08:00"],
+    ["cum ajung la ora următoare?", "Analiză matematică, Luni, 11 ianuarie, 14:00"],
+  ])("finds it past the winter break: %s", (message, start) => {
+    vi.setSystemTime(new Date("2026-12-25T08:00:00Z"));
+    expect(ask(message).reply.startsWith(start)).toBe(true);
+  });
+
+  it.each(["where is my next class?", "where is my PC lecture?"])("says there is none coming up: %s", (message) => {
+    vi.setSystemTime(new Date("2028-12-25T08:00:00Z"));
+    expect(ask(message).reply).toMatch(/^I don't see a class or exam/);
+  });
+});
+
+describe("the hide reply speaks one language", () => {
+  it.each(["en", "ro"] as const)("answers an English command naming a course with diacritics in English, on a %s interface", (locale) => {
+    const reply = askLocal("Hide Analiză matematică", { user, location: null, changed: false, locale });
+    expect(reply).toContain("Hidden from your timetable: Analiză matematică (course) Monday 14:00.");
+  });
+
+  it("says the day and the activity in Romanian", () => {
+    expect(ask("ascunde Analiză matematică").reply).toContain("Analiză matematică (curs) Luni 14:00.");
+  });
+
+  it.each([
+    ["scoate Analiză matematică", "en", "Am ascuns"],
+    ["drop Analiză matematică", "ro", "Hidden"],
+  ] as const)("goes by the words around the name: %s", (message, locale, start) => {
+    expect(askLocal(message, { user, location: null, changed: false, locale }).startsWith(start)).toBe(true);
+  });
+
+  it("says in Romanian that there is no such class", () => {
+    expect(ask("ascunde seminarul de AM").reply).toBe("Nu am găsit o asemenea oră în orarul tău.");
   });
 });

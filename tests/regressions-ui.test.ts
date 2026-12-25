@@ -4,6 +4,7 @@ import { createElement, isValidElement, type ReactElement, type ReactNode } from
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Assistant } from "@/components/Assistant";
+import { BookingForm } from "@/components/BookingForm";
 import { Calendar } from "@/components/Calendar";
 import { CourseChoicesForm } from "@/components/CourseChoicesForm";
 import { EventDialog } from "@/components/EventDialog";
@@ -493,5 +494,49 @@ describe("the chat with Poli", () => {
     await view.fire(view.get((e) => e.props.title === tr.clearTitle), "onClick");
     expect(confirm).toHaveBeenCalledWith(tr.clearConfirm);
     expect(request.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+  });
+});
+
+describe("a meeting's start typed outside the free window", () => {
+  const today = "2027-03-08";
+  function show(date: string) {
+    const form = mount(BookingForm, {
+      slots: [{ date, startMin: 14 * 60, endMin: 18 * 60 }], range: { from: today, to: "2027-03-14" }, contactIds: [],
+      asOf: { date: today, minutes: 600 },
+    });
+    const time = form.get((e) => typeof e.type === "function" && e.type.name === "BookingTime");
+    const view = mount(time.type as (props: object) => ReactNode, time.props);
+    const input = (name: string) => view.get((e) => e.type === "input" && e.props.name === name);
+    const type = (value: string) => {
+      view.fire(input("start"), "onChange", { target: { value } });
+      view.render();
+    };
+    const alert = () => view.find((e) => e.props.role === "alert");
+    return { input, type, alert };
+  }
+  const message = m.contacts.booking.startOutside("14:00–18:00");
+
+  it.each(["18:00", "22:00", "09:00"])("says what is wrong once, with no limit that cannot be met: %s", (start) => {
+    const { input, type, alert } = show("2027-03-10");
+    type(start);
+    expect(text(alert())).toBe(message);
+    expect(input("duration").props.max).toBeUndefined();
+    const field = { setCustomValidity: vi.fn() };
+    (input("start").props.ref as (element: typeof field) => void)(field);
+    expect(field.setCustomValidity).toHaveBeenCalledWith(message);
+  });
+
+  it("gives no latest reply before the earliest one for a time already past", () => {
+    const { input, type } = show(today);
+    type("08:00");
+    expect(input("deadline").props.max).toBeUndefined();
+  });
+
+  it("limits the duration to what is left of the window", () => {
+    const { input, type, alert } = show("2027-03-10");
+    type("17:30");
+    expect(alert()).toBeUndefined();
+    expect(input("duration").props.max).toBe(30);
+    expect(input("deadline").props.max).toBe("2027-03-10T17:30");
   });
 });

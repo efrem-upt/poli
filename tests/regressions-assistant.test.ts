@@ -167,6 +167,65 @@ describe("a course named by its acronym or in full", () => {
   });
 });
 
+describe("the student's own entry named after a course", () => {
+  const own = (title: string) => run("add_personal_event", { title, date: "2026-11-23", start: "18:00", end: "19:00", confirmed: true, allow_overlap: true });
+  const offered = (title: string) => (run("choose_event_to_move", { title }) as { events: Array<{ title: string }> }).events.map((e) => e.title);
+
+  it("is offered for a course's full name of several words", () => {
+    own("Study: Analiză matematică (1/6)");
+    expect(offered("Analiza matematica")).toEqual(["Study: Analiză matematică (1/6)"]);
+  });
+
+  it("is not offered for an acronym found only inside a word", () => {
+    weekly(ids.am, 4, 720);
+    own("Programarea frizerului");
+    expect(offered("AM")).not.toContain("Programarea frizerului");
+  });
+
+  it("is offered for the acronym of the course it is named after", () => {
+    weekly(ids.am, 4, 720);
+    own("Study: Analiză matematică (1/6)");
+    expect(offered("AM")).toContain("Study: Analiză matematică (1/6)");
+  });
+
+  it.each(["Analiza matematica", "AM"])("is marked attended when no class of that course is meant that day: %s", (course) => {
+    weekly(ids.am, 4, 720);
+    own("Study: Analiză matematică (1/6)");
+    expect(run("mark_attendance", { course, date: "2026-11-23", status: "attended" }))
+      .toMatchObject({ events: [expect.stringContaining("Study: Analiză matematică")] });
+    expect(run("get_attendance", { course })).toMatchObject({ marked: 1, attended: 1 });
+  });
+});
+
+describe("the walk to the next class", () => {
+  it("is looked for past a long break", async () => {
+    // A class with no room published answers before the walkthrough service is asked.
+    getDb().update(entries).set({ room: "" }).where(eq(entries.id, weekly(ids.pc, 1, 720))).run();
+    vi.setSystemTime(new Date("2026-12-25T08:00:00Z"));
+    expect(await runTool("campus_route", { to: "next" }, context())).toMatchObject({ for_class: { date: "2027-01-11" } });
+  });
+});
+
+describe("directions to what comes next", () => {
+  const next = () => run("get_directions", { destination: "next" }) as { event?: { date: string }; not_today?: string; none_coming_up?: boolean };
+  beforeEach(() => { weekly(ids.pc, 1, 720); });
+
+  it("names no day for a class of today", () => {
+    expect(next()).toMatchObject({ event: { date: "2026-11-23" } });
+    expect(next().not_today).toBeUndefined();
+  });
+
+  it("finds the class after a long break and says which day it is", () => {
+    vi.setSystemTime(new Date("2026-12-25T08:00:00Z"));
+    expect(next()).toMatchObject({ event: { date: "2027-01-11" }, not_today: expect.stringContaining("Monday 2027-01-11") });
+  });
+
+  it("says when nothing is coming up", () => {
+    vi.setSystemTime(new Date("2028-12-25T08:00:00Z"));
+    expect(next()).toMatchObject({ none_coming_up: true });
+  });
+});
+
 describe("classes deleted or changed in Google Calendar", () => {
   const base = {
     summary: "Class", location: "A115", description: "", reminders: { useDefault: true },

@@ -15,7 +15,8 @@ export function CourseChoicesForm({ choices, returnTo, submitLabel }: { choices:
   const m = t.settings.choices;
   const locale = useLocale();
   const optional = choices.filter((c) => c.selectable);
-  const slotOnly = choices.filter((c) => !c.selectable && c.slots.length > 0);
+  // A required course removed in Timetable settings has no lab time to pick.
+  const slotOnly = choices.filter((c) => !c.selectable && c.enrolled && c.slots.length > 0);
 
   const slotSelect = (c: CourseChoice) =>
     c.slots.length > 0 && (

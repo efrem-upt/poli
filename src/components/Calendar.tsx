@@ -24,6 +24,9 @@ type View = "day" | "week" | "month";
 /** Fired on `window` whenever the student's timetable changes (edits, assistant actions). */
 export const SCHEDULE_CHANGED = "upt:schedule-changed";
 
+/** What to show for a failed request: the browser words a dropped connection its own way ("Failed to fetch"). */
+export const failureMessage = (err: unknown, offline: string) => (err instanceof TypeError ? offline : (err as Error).message);
+
 const HOUR_PX = 56;
 /** Clicking or dragging on the grid snaps to half hours. */
 const SNAP_MIN = 30;
@@ -127,7 +130,8 @@ export function Calendar({
   const [loaded, setLoaded] = useState({ from: initialFrom, to: initialTo, locale, uptSubscribed: initialUptSubscribed });
   const [teachingWeek, setTeachingWeek] = useState<number | null>(initialWeek);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** A load that failed, with the dates it asked for: the message belongs to those alone. */
+  const [failed, setFailed] = useState<{ from: string; to: string; message: string } | null>(null);
   const [selected, setSelected] = useState<CalEvent | null>(initialSelection ?? null);
   const [adding, setAdding] = useState<NewEvent | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -137,11 +141,13 @@ export function Calendar({
   const requestId = useRef(0);
 
   const range = useMemo(() => rangeFor(view, anchor), [view, anchor]);
+  const error = failed?.from === range.from && failed.to === range.to ? failed.message : null;
+  const offline = messages.common.status.offline;
 
   const load = useCallback(async (from: string, to: string) => {
     const id = ++requestId.current;
     setLoading(true);
-    setError(null);
+    setFailed(null);
     try {
       const res = await fetch(`/api/events?from=${from}&to=${to}&offers=1`, { cache: "no-store" });
       if (!res.ok) throw new Error(res.status === 401 ? t.grid.sessionExpired : t.grid.loadFailed);
@@ -154,11 +160,12 @@ export function Calendar({
       setTeachingWeek(data.teachingWeek);
       setLoaded({ from, to, locale, uptSubscribed: data.uptSubscribed });
     } catch (err) {
-      if (id === requestId.current) setError((err as Error).message);
+      const message = err instanceof SyntaxError ? t.grid.loadFailed : failureMessage(err, offline);
+      if (id === requestId.current) setFailed({ from, to, message });
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [t, locale]);
+  }, [t, locale, offline]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch-on-navigation; state is set from the async result
@@ -180,8 +187,14 @@ export function Calendar({
   }, [load, range]);
 
   useEffect(() => {
-    const tick = setInterval(() => setNow(nowLocal()), 60_000);
-    return () => clearInterval(tick);
+    const update = () => setNow(nowLocal());
+    const tick = setInterval(update, 60_000);
+    // A phone resuming the tab the next morning shows the new day at once.
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearInterval(tick);
+      document.removeEventListener("visibilitychange", update);
+    };
   }, []);
 
   useEffect(() => {
@@ -289,7 +302,7 @@ export function Calendar({
             <button key={v} type="button" onClick={() => setView(v)} aria-pressed={view === v}>{t.toolbar.views[v]}</button>
           ))}
         </div>
-        <button type="button" className="btn-primary calendar-add" onClick={() => setAdding({ date: view === "month" && today.startsWith(anchor.slice(0, 7)) ? today : anchor })}>
+        <button type="button" className="btn-primary calendar-add" onClick={() => setAdding({ date: view === "month" && now.date.startsWith(anchor.slice(0, 7)) ? now.date : anchor })}>
           <Plus size={16} aria-hidden />{t.grid.addEvent}
         </button>
       </header>
@@ -335,7 +348,7 @@ export function Calendar({
         <MonthGrid
           from={range.from}
           month={anchor.slice(0, 7)}
-          today={today}
+          today={now.date}
           events={visible}
           holidayNames={holidayNames}
           t={t}
@@ -346,7 +359,7 @@ export function Calendar({
       ) : (
         <>
           {view === "week" && (
-            <WeekAgenda days={days} today={today} events={visible} holidayNames={holidayNames} onPickDay={pickDay} onSelect={setSelected} />
+            <WeekAgenda days={days} today={now.date} events={visible} holidayNames={holidayNames} onPickDay={pickDay} onSelect={setSelected} />
           )}
           <div className={view === "week" ? "hidden overflow-auto md:block" : "overflow-auto"}>
           <div className="grid min-w-full" style={{ gridTemplateColumns: `3.25rem repeat(${days.length}, minmax(${view === "day" ? "0" : "5.6rem"}, 1fr))` }}>
@@ -355,10 +368,10 @@ export function Calendar({
               <button
                 key={d}
                 onClick={() => pickDay(d)}
-                className={`sticky top-0 z-20 border-b border-l border-slate-200 bg-white px-2 py-2 text-left text-xs ${d === today ? "text-brand-700" : "text-slate-500"}`}
+                className={`sticky top-0 z-20 border-b border-l border-slate-200 bg-white px-2 py-2 text-left text-xs ${d === now.date ? "text-brand-700" : "text-slate-500"}`}
               >
                 <span className="font-medium uppercase tracking-wide">{dayName(weekday(d), locale, "short")}</span>
-                <span className={`ml-1.5 inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-sm font-semibold ${d === today ? "bg-brand-600 text-white" : "text-slate-800"}`}>
+                <span className={`ml-1.5 inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-sm font-semibold ${d === now.date ? "bg-brand-600 text-white" : "text-slate-800"}`}>
                   {+d.slice(8)}
                 </span>
                 {holidayNames.has(d) && <span className="mt-1 block font-medium text-amber-800">{holidayNames.get(d)}</span>}
@@ -385,7 +398,7 @@ export function Calendar({
               return (
                 <div
                   key={d}
-                  className={`group/day relative cursor-cell select-none border-l border-slate-200 ${d === today ? "bg-brand-50/30" : ""}`}
+                  className={`group/day relative cursor-cell select-none border-l border-slate-200 ${d === now.date ? "bg-brand-50/30" : ""}`}
                   style={{ height: hours.length * HOUR_PX }}
                   onPointerDown={(e) => beginDrag(d, e)}
                   onPointerMove={(e) => moveDrag(d, e)}
@@ -591,7 +604,7 @@ function MonthGrid({
               {dayEvents.slice(0, 3).map((e) => (
                 <span key={e.id} className="flex items-center gap-1 truncate">
                   <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${kindStyle(e.kind).dot}`} />
-                  <span className="truncate text-slate-700">{formatMinutes(e.startMin)} {e.abbr ?? e.title}</span>
+                  <span className="truncate text-slate-700">{!e.allDay && `${formatMinutes(e.startMin)} `}{e.abbr ?? e.title}</span>
                   <AttendanceMark status={e.attendance} small className="ml-auto" />
                 </span>
               ))}

@@ -62,7 +62,8 @@ export function SponsoredComposer({ id, faculties, today }: {
   const heading = "flex items-center gap-2 text-base font-semibold";
 
   return (
-    <form action={publish} ref={form} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(18rem,1fr)]">
+    // React resets a form after its action: after a refused publish that would untick the chosen audience.
+    <form action={publish} ref={form} onReset={(e) => e.preventDefault()} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(18rem,1fr)]">
       <input type="hidden" name="draftId" value={id} />
       <div className="min-w-0 space-y-4">
         <section className={panel}>

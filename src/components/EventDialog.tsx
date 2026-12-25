@@ -10,7 +10,7 @@ import { eventDirectionsHref } from "@/lib/campuspath/links";
 import { attendanceActivityId, kindLabel } from "@/lib/kinds";
 import type { CalEvent } from "@/lib/schedule";
 import { capitalize, dayName, formatDate, formatMinutes, formatTimeSlot, nowLocal, weekday } from "@/lib/time";
-import { SCHEDULE_CHANGED, kindStyle } from "./Calendar";
+import { SCHEDULE_CHANGED, failureMessage, kindStyle } from "./Calendar";
 import { MakeupFinder } from "./MakeupFinder";
 import { Modal } from "./Modal";
 import { PersonalEventDialog } from "./PersonalEventDialog";
@@ -25,6 +25,7 @@ export function EventDialog({ event, onHidden, onClose }: { event: CalEvent; onH
   const messages = useT();
   const t = messages.calendar.event;
   const locale = useLocale();
+  const router = useRouter();
   const [moving, setMoving] = useState(false);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -49,8 +50,10 @@ export function EventDialog({ event, onHidden, onClose }: { event: CalEvent; onH
       if (body.action === "hide") onHidden(event.title);
       window.dispatchEvent(new Event(SCHEDULE_CHANGED));
       onClose();
+      // Cards the server renders, such as the labs of the week, follow too.
+      router.refresh();
     } catch (err) {
-      setError((err as Error).message);
+      setError(failureMessage(err, messages.common.status.offline));
     } finally {
       setBusy(false);
     }
@@ -98,7 +101,7 @@ export function EventDialog({ event, onHidden, onClose }: { event: CalEvent; onH
           {messages.study.makeup.open}
         </button>
       )}
-      {makeup && <MakeupFinder course={event.title} kind={event.kind} onClose={() => setMakeup(false)} />}
+      {makeup && <MakeupFinder course={event.title} courseId={event.courseId} kind={event.kind} onClose={() => setMakeup(false)} />}
 
       {event.groupEventId && <Link href={`/contacts/events/${event.groupEventId}`} className="btn-secondary">{t.groupLink}</Link>}
 
@@ -201,7 +204,7 @@ function AttendanceControl({ event }: { event: CalEvent }) {
       window.dispatchEvent(new Event(SCHEDULE_CHANGED));
       router.refresh();
     } catch (err) {
-      setError((err as Error).message);
+      setError(failureMessage(err, messages.common.status.offline));
     } finally {
       setBusy(false);
     }

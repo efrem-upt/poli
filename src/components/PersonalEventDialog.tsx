@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useLocale, useT } from "@/i18n/client";
 import type { CalEvent } from "@/lib/schedule";
 import { dayName, formatMinutes, weekday } from "@/lib/time";
-import { SCHEDULE_CHANGED } from "./Calendar";
+import { SCHEDULE_CHANGED, failureMessage } from "./Calendar";
 import { Modal } from "./Modal";
 
 export function PersonalEventDialog({
@@ -58,7 +58,7 @@ export function PersonalEventDialog({
       window.dispatchEvent(new Event(SCHEDULE_CHANGED));
       onSaved?.(title.trim());
       onClose();
-    } catch (err) { setError((err as Error).message); }
+    } catch (err) { setError(failureMessage(err, messages.common.status.offline)); }
     finally { setBusy(false); }
   };
   return (
@@ -81,6 +81,8 @@ export function PersonalEventDialog({
           <div className="grid grid-cols-2 gap-3">
             <label className="text-sm"><span className="label">{t.date}</span><input type="date" className="field" value={date} onChange={e => {
               const next = e.target.value; setDate(next); if (endDate === date || endDate < next) setEndDate(next);
+              // A weekly event repeats on the picked date's weekday, until another is chosen.
+              if (next) setDay(weekday(next));
             }} required /></label>
             <label className="text-sm"><span className="label">{t.endDate}</span><input type="date" className="field" min={date} value={endDate} onChange={e => setEndDate(e.target.value)} required /></label>
           </div>

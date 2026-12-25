@@ -26,6 +26,8 @@ export function TimetableReviewForm({ courses }: { courses: ReviewCourse[] }) {
 
   return (
     <form action={saveTimetableAction} className="space-y-4">
+      {/* Enter on a tick presses the form's first submit button: that has to save, not remove an added course. */}
+      <button type="submit" name="confirm" value="0" tabIndex={-1} aria-hidden className="sr-only" />
       <ul className="space-y-3">
         {courses.map((c) => {
           const on = enrolled.get(c.courseId) ?? c.enrolled;

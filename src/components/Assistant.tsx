@@ -140,7 +140,11 @@ function Linkified({ text, mapLabel }: { text: string; mapLabel: string }) {
   );
 }
 
-export function Assistant({ onClose }: { onClose?: () => void } = {}) {
+export function Assistant({ onClose, open = true }: {
+  onClose?: () => void;
+  /** False while the chat panel is closed: it then neither listens nor speaks. */
+  open?: boolean;
+} = {}) {
   const t = useT();
   const tr = t.assistant;
   const locale = useLocale();
@@ -168,6 +172,11 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
   const recognition = useRef<SpeechRecognitionLike | null>(null);
   // With Gemini, speech is recorded and transcribed by the server instead of the browser.
   const recording = useRef<Recording | null>(null);
+  // Bumped when listening is cancelled, so a microphone still opening or a question still
+  // being transcribed is dropped.
+  const micToken = useRef(0);
+  const openingMic = useRef<number | null>(null);
+  const openRef = useRef(open);
   const engineRef = useRef(engine);
   useEffect(() => {
     engineRef.current = engine;
@@ -208,6 +217,23 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
     return historyReady.current;
   }, []);
 
+  /** Closes an open microphone without sending what it heard: a tap, or closing the chat, wins over speech. */
+  const cancelListening = useCallback(() => {
+    micToken.current++;
+    if (recording.current) {
+      recording.current.cancel();
+      recording.current = null;
+      setListening(false);
+    }
+    const rec = recognition.current;
+    if (!rec) return;
+    rec.onend = () => {
+      setListening(false);
+      recognition.current = null;
+    };
+    rec.abort();
+  }, []);
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- feature detection must wait for the browser
     setVoiceSupported(!!recognitionCtor() || recorderSupported());
@@ -221,12 +247,11 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
     const token = speechToken;
     return () => {
       token.current++;
-      recognition.current?.abort();
-      recording.current?.cancel();
+      cancelListening();
       synth?.removeEventListener("voiceschanged", loadVoices);
       synth?.cancel();
     };
-  }, [loadHistory]);
+  }, [loadHistory, cancelListening]);
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
@@ -241,8 +266,17 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
     return true;
   }, []);
 
+  useEffect(() => {
+    openRef.current = open;
+    if (open) return;
+    cancelListening();
+    stopSpeaking();
+  }, [open, cancelListening, stopSpeaking]);
+
   const say = useCallback(
     (text: string, then?: () => void) => {
+      // A reply that arrives after the chat was closed is not read, and nothing follows it.
+      if (!openRef.current) return;
       if (!("speechSynthesis" in window)) {
         setNotice(tr.errors.cannotReadAloud);
         then?.();
@@ -290,11 +324,12 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
 
   /** Records a question and has the server transcribe it (Gemini), then sends it as spoken. */
   const record = useCallback(async () => {
-    if (recording.current) return;
+    if (recording.current || openingMic.current === micToken.current) return;
+    const token = (openingMic.current = micToken.current);
     stopSpeaking();
     setNotice(null);
     try {
-      recording.current = await startRecording(async (audio) => {
+      const opened = await startRecording(async (audio) => {
         recording.current = null;
         setListening(false);
         if (!audio) {
@@ -308,6 +343,8 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
           const text = typeof data.text === "string" ? data.text.trim() : "";
           if (!res.ok) setNotice(data.error ?? tr.errors.transcribeFailed);
           else if (!text) setNotice(tr.errors.recognition["no-speech"]);
+          // Closed or tapped past while it was being transcribed: the words wait in the box, unsent.
+          else if (token !== micToken.current) setInput((current) => current || text);
           // A question asked by voice is answered by voice.
           else sendRef.current(text, true);
         } catch {
@@ -316,8 +353,11 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
           setTranscribing(false);
         }
       });
+      // The chat was closed, or a choice tapped, while the browser was still opening the microphone.
+      if (token !== micToken.current) return opened.cancel();
+      recording.current = opened;
       setListening(true);
-      if (!recording.current.autoStops) setNotice(tr.errors.tapAgain);
+      if (!opened.autoStops) setNotice(tr.errors.tapAgain);
     } catch (err) {
       const name = (err as { name?: string }).name;
       setNotice(
@@ -327,10 +367,13 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
             ? tr.errors.recognition["audio-capture"]
             : tr.errors.micFailed((err as Error).message),
       );
+    } finally {
+      if (openingMic.current === token) openingMic.current = null;
     }
   }, [stopSpeaking, tr]);
 
   const listen = useCallback(() => {
+    if (!openRef.current) return;
     if (engineRef.current === "gemini" && recorderSupported()) {
       void record();
       return;
@@ -504,22 +547,6 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
     else recognition.current?.stop();
   };
 
-  /** Closes an open microphone without sending what it heard: a tap wins over speech. */
-  const cancelListening = () => {
-    if (recording.current) {
-      recording.current.cancel();
-      recording.current = null;
-      setListening(false);
-    }
-    const rec = recognition.current;
-    if (!rec) return;
-    rec.onend = () => {
-      setListening(false);
-      recognition.current = null;
-    };
-    rec.abort();
-  };
-
   const pick = (choice: AssistantChoice, messageId?: number) => {
     cancelListening();
     stopSpeaking();
@@ -585,8 +612,9 @@ export function Assistant({ onClose }: { onClose?: () => void } = {}) {
 
   const clear = async () => {
     if (busy) return;
-    // One tap used to delete the whole conversation, with no way back.
-    if (messages.length && !window.confirm(tr.clearConfirm)) return;
+    // One tap used to delete the whole conversation, with no way back. A chat that looks empty
+    // is asked about too: its history may still be loading, or have failed to load.
+    if (!window.confirm(tr.clearConfirm)) return;
     stopSpeaking();
     setBusy(true);
     setNotice(null);

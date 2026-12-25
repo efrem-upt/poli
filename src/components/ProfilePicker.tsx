@@ -88,7 +88,8 @@ export function ProfilePicker({
   );
 
   return (
-    <form action={formAction} className="space-y-7">
+    // React resets a form after its action: after an error that would put the faculty list back on its first choice.
+    <form action={formAction} onReset={(e) => e.preventDefault()} className="space-y-7">
       <input type="hidden" name="specializationId" value={specId ?? ""} />
       <input type="hidden" name="year" value={year ?? ""} />
       <input type="hidden" name="groupId" value={groupId ?? ""} />

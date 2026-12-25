@@ -60,7 +60,7 @@ export function PoliChat() {
       <div id="poli-chat" ref={panel} tabIndex={-1} role="region" aria-label={t.chat}
         className={`poli-panel poli-chat-position ${open ? "poli-open" : ""}`}
         aria-hidden={!open} inert={!open}>
-        <Assistant onClose={close} />
+        <Assistant onClose={close} open={open} />
       </div>
       <button type="button" onClick={toggle} aria-controls="poli-chat" aria-expanded={open}
         aria-label={open ? t.closeChat : t.chat} title={open ? t.closeChat : t.chat}

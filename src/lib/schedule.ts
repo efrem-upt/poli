@@ -498,6 +498,24 @@ export function followedClasses(user: Pick<User, "id" | "groupId" | "year">, sem
       return (slotsCount ? through[0] : through.find((m) => !m.slot))?.cls;
     },
     attends: (entryId: number) => meetings.some((m) => m.entryId === entryId),
+    /** The student's own meetings of one activity of a course. */
+    entriesOf: (row: { courseKey: string; kind: EntryKind }) =>
+      meetings.filter((m) => m.cls.courseKey === row.courseKey && m.kind === row.kind).map((m) => m.entryId),
+  };
+}
+
+/** Whether the student removed an activity from their timetable (an exempt lab): every meeting of it is hidden. */
+export function optedOut(userId: string, followed: ReturnType<typeof followedClasses>) {
+  let hidden: Set<number> | undefined;
+  return (row: { courseKey: string; kind: EntryKind }) => {
+    const mine = followed.entriesOf(row);
+    if (!mine.length) return false;
+    hidden ??= new Set([
+      ...getDb().select({ id: userOverrides.entryId }).from(userOverrides)
+        .where(and(eq(userOverrides.userId, userId), eq(userOverrides.hidden, true))).all().map((r) => r.id),
+      ...googleHiddenClasses(userId),
+    ]);
+    return mine.every((id) => hidden!.has(id));
   };
 }
 
@@ -541,11 +559,14 @@ function studentTeaching(user: Pick<User, "id" | "groupId" | "year">): StudentTe
   const rows = teachingRows(sharingGroups([...new Set([user.groupId, ...extra.map((e) => e.groupId)])]), user.id);
   if (!rows.changes.length && !rows.events.length) return null;
   const followed = followedClasses(user);
+  const left = optedOut(user.id, followed);
   return {
     changes: changesBySession(rows.changes.filter((c) => followed.of(c))),
     events: rows.events.flatMap((e) => {
       const course = followed.of(e, { fixedOnly: e.studentId === null });
-      return course ? [{ ...e, course }] : [];
+      // An extra class for everyone is not for someone who left the activity; a test still is.
+      const skipped = e.type === "session" && e.studentId === null && left(e);
+      return course && !skipped ? [{ ...e, course }] : [];
     }),
   };
 }

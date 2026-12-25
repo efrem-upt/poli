@@ -9,7 +9,7 @@ import { changesBySession, sharingGroups, teachingRows, type ClassChange } from 
 import { kindLabel } from "./kinds";
 import { meetingsOf } from "./meetings";
 import type { NotificationLink } from "./notification-timing";
-import { followedClasses, professorChanges, studentWeek, type Semester } from "./schedule";
+import { followedClasses, optedOut, professorChanges, studentWeek, type Semester } from "./schedule";
 import { addDays, capitalize, formatDate, formatMinutes, localInstant, nowLocal } from "./time";
 
 /** Something a professor changed or added that reaches this student and is still ahead. */
@@ -39,6 +39,7 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
   const today = nowLocal(at).date;
   const followed = followedClasses(user);
   const classOf = followed.of;
+  const left = optedOut(user.id, followed);
   const when = (date: string, minutes: number) =>
     `${formatDate(date, { weekday: "short", day: "numeric", month: "short" }, locale)} · ${formatMinutes(minutes)}`;
   const line = (parts: Array<string | null | false>) => capitalize(parts.filter(Boolean).join(" · "));
@@ -113,6 +114,7 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
   for (const event of rows.events) {
     const found = classOf(event, { fixedOnly: event.studentId === null });
     if (!found || event.date < today) continue;
+    if (event.type === "session" && event.studentId === null && left(event)) continue;
     const withdrawn = event.revokedAt !== null;
     notices.push({
       id: `teaching:event:${event.id}:${event.updatedAt}`,

@@ -1,10 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
 import type { CourseEventType } from "@/db/schema";
 import type { Messages } from "@/i18n/messages";
 import { getT } from "@/i18n/server";
-import { requireProfessor, type User } from "@/lib/auth";
+import { requireProfessor, rotateCalendarFeed, type User } from "@/lib/auth";
+import { disconnectGoogle } from "@/lib/google";
 import {
   addCourseEvent, changeSession, classBusy, classRoster, classSessions, requireClass, revokeChanges,
   revokeCourseEvent, TeachingError, type SessionChange, type TeachingClass,
@@ -201,4 +203,12 @@ export async function withdrawEventAction(form: FormData): Promise<TeachingState
     for (const eventId of form.getAll("id").map(id)) revokeCourseEvent(professor, assignmentId, eventId);
     return [];
   });
+}
+
+/** For an account that was a student's before: the pages with these controls are closed to professors. */
+export async function stopStudentCalendar() {
+  const user = await requireProfessor();
+  disconnectGoogle(user.id);
+  rotateCalendarFeed(user.id);
+  redirect("/teaching?stopped=1");
 }

@@ -30,6 +30,10 @@ export function specSlug(name: string, language?: string | null): string {
 
 const sha = (s: string) => createHash("sha1").update(s).digest("hex");
 
+/** Whether two names in one cohort are the same group under different labels ("1", "1.1", "1 (2)"). */
+const relabelled = (a: string, b: string) =>
+  !a || !b || [".", " ("].some((mark) => a.startsWith(b + mark) || b.startsWith(a + mark));
+
 export function applyCatalog(db: DB, catalog: Catalog) {
   let facultyCount = 0;
   let specCount = 0;
@@ -344,7 +348,7 @@ export class Importer {
     if (!specIds.length) return;
     // When the source withdraws a duplicate label and publishes one group for the
     // cohort, an existing profile still refers to that same cohort.
-    this.db.run(sql`
+    const cohorts = sql`
       WITH active AS (
         SELECT DISTINCT g.id, g.specialization_id, g.year, g.series
         FROM groups g JOIN entry_groups eg ON eg.group_id = g.id JOIN entries e ON e.id = eg.entry_id
@@ -353,10 +357,29 @@ export class Importer {
       ), sole AS (
         SELECT specialization_id, year, series, min(id) AS id
         FROM active GROUP BY specialization_id, year, series HAVING count(*) = 1
-      )
+      )`;
+    const replaced = this.db.all<{ oldId: number; newId: number; oldName: string; newName: string }>(sql`${cohorts}
+      SELECT old.id AS oldId, sole.id AS newId, old.name AS oldName, kept.name AS newName
+      FROM groups old JOIN sole USING (specialization_id, year, series) JOIN groups kept ON kept.id = sole.id
+      WHERE old.id <> sole.id`);
+    this.db.run(sql`${cohorts}
       UPDATE users SET group_id = sole.id
       FROM groups old JOIN sole USING (specialization_id, year, series)
       WHERE users.group_id = old.id AND old.id <> sole.id`);
+    const mine = `${this.facultyId}:${this.semesterId}:%`;
+    for (const { oldId, newId, oldName, newName } of replaced) {
+      // The same group under a new label takes its professors' work and its extra courses
+      // along. A named sibling missing from one publication ("1.2" next to "1.1") keeps them.
+      if (!relabelled(oldName, newName)) continue;
+      this.db.run(sql`UPDATE OR IGNORE teaching_assignments SET group_id = ${newId} WHERE group_id = ${oldId} AND course_key LIKE ${mine}`);
+      this.db.run(sql`DELETE FROM teaching_assignments WHERE group_id = ${oldId} AND course_key LIKE ${mine}`);
+      this.db.run(sql`UPDATE class_changes SET group_id = ${newId} WHERE group_id = ${oldId} AND course_key LIKE ${mine}`);
+      this.db.run(sql`UPDATE course_events SET group_id = ${newId} WHERE group_id = ${oldId} AND course_key LIKE ${mine}`);
+      this.db.run(sql`
+        UPDATE user_extra_courses SET group_id = ${newId}
+        WHERE group_id = ${oldId} AND course_id IN
+          (SELECT id FROM courses WHERE faculty_id = ${this.facultyId} AND semester_id = ${this.semesterId})`);
+    }
     const used = this.db.selectDistinct({ id: entryGroups.groupId }).from(entryGroups).all().map((r) => r.id);
     const picked = this.db
       .selectDistinct({ id: users.groupId })
@@ -364,7 +387,11 @@ export class Importer {
       .all()
       .map((r) => r.id)
       .filter((id): id is number => id !== null);
-    const keepIds = [...new Set([...used, ...picked])];
+    // A group with no classes this time still holds what people attached to it.
+    const attached = this.db.all<{ id: number }>(sql`
+      SELECT group_id AS id FROM teaching_assignments UNION SELECT group_id FROM class_changes
+      UNION SELECT group_id FROM course_events UNION SELECT group_id FROM user_extra_courses`).map((r) => r.id);
+    const keepIds = [...new Set([...used, ...picked, ...attached])];
     this.db
       .delete(groups)
       .where(

@@ -2,7 +2,8 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDb } from "@/db";
 import {
-  courses, entries, entryGroups, faculties, googleEventLinks, groups, occurrenceOverrides, semesters, specializations, userCourses, users,
+  classChanges, courseEvents, courses, entries, entryGroups, exams, examSpecializations, faculties, googleEventLinks, groups,
+  occurrenceOverrides, semesters, specializations, teachingAssignments, userCourses, userOverrides, users,
 } from "@/db/schema";
 import { createUser, type User } from "@/lib/auth";
 import { exportItems, toICS } from "@/lib/export";
@@ -11,6 +12,7 @@ import { eventsBetween, examsForUser, groupBusy } from "@/lib/schedule";
 import { teachingNotices } from "@/lib/teaching-notices";
 import { reanchorer } from "@/scraper/reanchor";
 import { upcomingExams } from "@/lib/study-plan";
+import { Importer } from "@/scraper/apply";
 import {
   addCourseEvent, assignClass, changeSession, classesOf, classRoster, revokeChange, revokeCourseEvent, studentBusy,
   teachingOptions, TeachingError, classArrangements, classSessions, requireClass, sharedWith,
@@ -512,6 +514,77 @@ describe("parallel meetings", () => {
       date: TUE, startMin: 720, studentIds: null, following: true, to: { date: THU, startMin: 720, endMin: 840, room: "B1" },
     });
     expect(eventsBetween(ana, "2026-12-10", "2026-12-10").map((e) => [e.startMin, e.endMin])).toEqual([[720, 780]]);
+  });
+});
+
+describe("what a professor adds, next to the rest", () => {
+  const add = (type: "exam" | "session", date: string) => addCourseEvent(professor, classId, {
+    type, title: type === "exam" ? "Colloquium" : "", date, startMin: 600, endMin: 660, room: "B2", studentIds: null,
+  });
+
+  it("plans study for the faculty's exam and for the professor's own exam", () => {
+    const db = getDb();
+    const exam = db.insert(exams).values({ key: "final", facultyId: ana.facultyId!, courseName: "Programming",
+      date: "2027-02-02", startMin: 540, endMin: 660, year: 1, rawText: "final" }).returning().get();
+    db.insert(examSpecializations).values({ examId: exam.id, specializationId: ana.specializationId! }).run();
+    add("exam", "2027-01-19");
+    expect(upcomingExams(ana).map((x) => [x.date, x.alsoOn])).toEqual([["2027-01-19", []], ["2027-02-02", []]]);
+    // Entered again for the faculty's day, it is the same exam.
+    add("exam", "2027-02-02");
+    expect(upcomingExams(ana).map((x) => x.date)).toEqual(["2027-01-19", "2027-02-02"]);
+  });
+
+  it("leaves a student who unticked the lab out of an extra lab, but not out of a test", () => {
+    getDb().insert(userOverrides).values({ userId: ana.id, entryId: labId, hidden: true }).run();
+    add("session", THU);
+    add("exam", "2027-01-19");
+    expect(labs(ana, THU, THU)).toEqual([]);
+    expect(labs(bogdan, THU, THU)).toHaveLength(1);
+    expect(teachingNotices(ana, "en").map((n) => n.category)).toHaveLength(1);
+    expect(teachingNotices(bogdan, "en")).toHaveLength(2);
+    expect(examsForUser(ana)).toHaveLength(1);
+  });
+});
+
+describe("timetable imports that change the groups", () => {
+  /** What an import does at its end, once a group has lost its classes to another. */
+  const publish = (name: string) => {
+    const db = getDb();
+    const old = db.select().from(groups).where(eq(groups.id, groupId)).get()!;
+    const next = db.insert(groups).values({ specializationId: old.specializationId, year: old.year, name }).returning().get();
+    db.update(entryGroups).set({ groupId: next.id }).where(eq(entryGroups.groupId, groupId)).run();
+    const course = db.select().from(courses).get()!;
+    db.update(courses).set({ key: `${course.facultyId}:${course.semesterId}:1:programming` }).run();
+    for (const table of [teachingAssignments, classChanges, courseEvents] as const) {
+      db.update(table).set({ courseKey: `${course.facultyId}:${course.semesterId}:1:programming` }).run();
+    }
+    new Importer(db, course.facultyId, course.semesterId).prune();
+    return next.id;
+  };
+  const held = () => [teachingAssignments, classChanges, courseEvents]
+    .map((table) => getDb().select({ groupId: table.groupId }).from(table).all().map((r) => r.groupId));
+  const prepare = () => {
+    move(null);
+    addCourseEvent(professor, classId, { type: "test", title: "Pointers", date: THU, startMin: 600, endMin: 660, studentIds: null });
+  };
+
+  it("moves the professor's work to the new label of the same group", () => {
+    getDb().delete(entries).where(eq(entries.key, "lab-2")).run();
+    getDb().delete(users).where(eq(users.id, carol.id)).run();
+    getDb().delete(groups).where(eq(groups.id, otherGroup)).run();
+    prepare();
+    const next = publish("1.1 (2)");
+    expect(held()).toEqual([[next], [next], [next]]);
+  });
+
+  it("keeps it on a group that is only missing from one publication", () => {
+    getDb().update(users).set({ groupId: otherGroup }).where(eq(users.groupId, groupId)).run();
+    prepare();
+    // Nobody is left in 1.1 and it has no classes, while 1.2 still has its own.
+    getDb().delete(entries).where(eq(entries.id, labId)).run();
+    const lab = getDb().select().from(courses).get()!;
+    new Importer(getDb(), lab.facultyId, lab.semesterId).prune();
+    expect(held()).toEqual([[groupId], [groupId], [groupId]]);
   });
 });
 

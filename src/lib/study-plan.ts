@@ -163,13 +163,22 @@ const slug = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,
  * the later ones are kept as `alsoOn` so the student knows about them.
  */
 export function upcomingExams(user: User, extra: StudyRequest["extraExams"] = [], today = nowLocal().date): PlanExam[] {
-  const byCourse = new Map<string, PlanExam>();
+  const sittings = new Map<string, PlanExam>();
+  const listed = new Set<string>();
   // Plans are made for exams. A professor's test only takes its own time in the calendar.
-  for (const x of examsForUser(user, today).filter((x) => x.kind === "exam")) {
+  const found = examsForUser(user, today).filter((x) => x.kind === "exam");
+  // The faculty's sittings come first, so that a professor's entry for the same day joins them.
+  for (const x of [...found.filter((x) => !x.assessment), ...found.filter((x) => x.assessment)]) {
     const id = slug(x.courseName);
-    const first = byCourse.get(id);
+    listed.add(id);
+    const faculty = sittings.get(id);
+    // A professor's own exam (a midterm, a lab colloquium) is not another sitting of the
+    // faculty's exam: it gets its own study time unless the faculty holds one that day.
+    const own = x.assessment && !(faculty && (faculty.date === x.date || faculty.alsoOn!.includes(x.date)));
+    const group = own ? `professor:${id}:${x.date}` : id;
+    const first = sittings.get(group);
     if (!first) {
-      byCourse.set(id, { key: x.key, course: x.courseName, date: x.date, startMin: x.startMin, endMin: x.endMin > x.startMin ? x.endMin : x.startMin + 120, alsoOn: [] });
+      sittings.set(group, { key: x.key, course: x.courseName, date: x.date, startMin: x.startMin, endMin: x.endMin > x.startMin ? x.endMin : x.startMin + 120, alsoOn: [] });
     } else if (x.date !== first.date && !first.alsoOn!.includes(x.date)) {
       first.alsoOn!.push(x.date);
     } else if (x.date === first.date) {
@@ -177,9 +186,9 @@ export function upcomingExams(user: User, extra: StudyRequest["extraExams"] = []
       first.endMin = Math.max(first.endMin, x.endMin > x.startMin ? x.endMin : x.startMin + 120);
     }
   }
-  const published = [...byCourse.values()];
+  const published = [...sittings.values()];
   const manual: PlanExam[] = extra
-    .filter((x) => x.course.trim() && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && x.date >= today && !byCourse.has(slug(x.course)))
+    .filter((x) => x.course.trim() && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && x.date >= today && !listed.has(slug(x.course)))
     .map((x) => {
       const startMin = x.startMin ?? 9 * 60;
       return { key: `manual:${slug(x.course)}-${x.date}`, course: x.course.trim().slice(0, 100), date: x.date, startMin, endMin: startMin + 120 };

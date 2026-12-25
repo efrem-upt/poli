@@ -4,6 +4,12 @@ import { plural } from "../config";
 const en = {
   title: "Teaching",
   intro: "Changes you make here apply only to the dates you choose. The published weekly timetable stays as it is.",
+  studentCalendar: {
+    title: "Your student calendar",
+    hint: "This account was also used as a student. Its calendar can still be copied to Google or followed through your old subscription link.",
+    stop: "Disconnect Google and turn off the old link",
+    stopped: "Done. Poli no longer updates Google Calendar, and the old subscription link no longer works.",
+  },
   empty: "No classes yet",
   emptyHint: "An administrator has not assigned you any class yet. Ask them to assign your classes, then come back to this page.",
   students: (n: number) => `${n} ${n === 1 ? "student" : "students"}`,
@@ -106,6 +112,12 @@ const en = {
 const ro: typeof en = {
   title: "Predare",
   intro: "Modificările făcute aici se aplică doar la datele alese. Orarul săptămânal publicat rămâne neschimbat.",
+  studentCalendar: {
+    title: "Calendarul tău de student",
+    hint: "Contul acesta a fost folosit și ca student. Calendarul lui poate fi încă trimis în Google sau urmărit prin vechiul link de abonare.",
+    stop: "Deconectează Google și dezactivează linkul vechi",
+    stopped: "Gata. Poli nu mai actualizează Google Calendar, iar vechiul link de abonare nu mai funcționează.",
+  },
   empty: "Încă nu ai activități",
   emptyHint: "Un administrator nu ți-a atribuit încă nicio activitate. Cere-i să ți le atribuie, apoi revino la această pagină.",
   students: (n: number) => plural("ro", n, { one: "1 student", few: `${n} studenți`, other: `${n} de studenți` }),

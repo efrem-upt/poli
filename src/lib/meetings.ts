@@ -55,15 +55,14 @@ export function entryFinder(db: DB) {
 }
 
 /**
- * The entries each row is about, by row id. When an import has corrected the room, the row
- * still means the only meeting at its hour. With none, the change no longer applies.
+ * The entries each row is about, by row id. With none, the change no longer applies. Only
+ * an exact match counts: a parallel meeting is never taken for the one that was named
+ * (imports re-attach changes themselves, see `scraper/reanchor.ts`).
  */
 export function meetingsOf(db: DB, rows: MeetingRef[]): Map<number, number[]> {
   const on = entryFinder(db);
   return new Map(rows.map((row) => {
-    const at = on(row).filter((e) => e.startMin === row.startMin && e.isSlotOption === row.slotOption);
-    const exact = at.filter((e) => e.room === row.publishedRoom);
-    const found = exact.length ? exact : at.length === 1 ? at : [];
+    const found = on(row).filter((e) => e.startMin === row.startMin && e.isSlotOption === row.slotOption && e.room === row.publishedRoom);
     return [row.id, found.map((e) => e.id)];
   }));
 }

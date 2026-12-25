@@ -45,7 +45,7 @@ export function EventForm({ assignmentId, roster, minDate, maxDate }: {
           </label>
         </div>
         <TimeFields dateName="date" dateLabel={teaching.form.date} minDate={minDate} maxDate={maxDate} />
-        <WhoFields roster={roster} />
+        <WhoFields roster={roster} whole={roster.filter((s) => s.inClass).length} />
         <button type="submit" disabled={pending} className="btn-primary">{pending ? common.status.saving : common.actions.add}</button>
       </form>
       <Result state={state} />

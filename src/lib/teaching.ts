@@ -53,6 +53,8 @@ export interface PublishedSession {
 }
 
 export interface ClassSession extends PublishedSession {
+  /** Every timetable entry that lists this meeting on this date. */
+  entryIds: number[];
   /** The change in force for this date, if any. */
   change: ClassChange | null;
 }
@@ -61,6 +63,10 @@ export interface RosterStudent {
   id: string;
   name: string;
   email: string;
+  /** Gets what is set for the whole class: not only someone who shares one of its alternative slots. */
+  inClass: boolean;
+  /** The class's timetable entries the student attends. */
+  entryIds: number[];
 }
 
 const termEnd = (s: Semester) => (s.examEnd && s.examEnd > s.endDate ? s.examEnd : s.endDate);
@@ -149,10 +155,13 @@ function followers(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind" | "
     .all()
     .filter((u) => u.onboardedAt);
   const followedBy = followedByMany(candidates, cls.semester.id);
+  const meetings = classEntries(cls).map((e) => e.id);
   return candidates.flatMap((user) => {
     const followed = followedBy(user);
-    return followed.of(cls) ? [{ student: { id: user.id, name: user.name, email: user.email }, followed }] : [];
-  }).sort((a, b) => a.student.name.localeCompare(b.student.name));
+    if (!followed.of(cls)) return [];
+    const inClass = !!followed.of(cls, { fixedOnly: true });
+    return [{ id: user.id, name: user.name, email: user.email, inClass, entryIds: meetings.filter((id) => followed.attends(id)) }];
+  }).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
@@ -160,7 +169,7 @@ function followers(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind" | "
  * extra course, and those of other groups who attend one of its meetings.
  */
 export function classRoster(cls: Pick<TeachingClass, "courseKey" | "groupId" | "kind" | "semester">): RosterStudent[] {
-  return followers(cls).map((f) => f.student);
+  return followers(cls);
 }
 
 /** The dates on which the published timetable holds this class. */
@@ -236,7 +245,11 @@ export function classSessions(cls: TeachingClass, from: string, to: string, stud
   const relevant = classArrangements(cls, from).changes.filter((c) => c.studentId === null || c.studentId === studentId);
   const earlier = relevant.filter((c) => c.date < from && !c.cancelled).map((c) => c.date);
   const published = publishedSessions(cls, earlier.reduce((a, b) => (b < a ? b : a), from), to);
-  return [...new Map(published.map((s) => [signature(s), s])).values()].flatMap((s) => {
+  const listed = new Map<string, PublishedSession & { entryIds: number[] }>();
+  for (const s of published) {
+    listed.set(signature(s), { ...s, entryIds: [...(listed.get(signature(s))?.entryIds ?? []), s.entryId] });
+  }
+  return [...listed.values()].flatMap((s) => {
     const change = relevant.filter((c) => c.date === s.date && c.entryIds.includes(s.entryId)).sort(outranks).at(-1);
     return s.date >= from || (change && !change.cancelled && change.newDate >= from)
       ? [{ ...s, change: change ? { ...change, professor: null } : null }]
@@ -337,8 +350,7 @@ function weeklySlot(cls: TeachingClass, first: PublishedSession) {
  */
 export function changeSession(professor: User, assignmentId: number, input: SessionChange): ChangeResult {
   const cls = requireClass(professor, assignmentId);
-  const reach = followers(cls);
-  const roster = reach.map((f) => f.student);
+  const roster = followers(cls);
   const students = targets(roster, input.studentIds);
   const atHour = publishedSessions(cls, input.date, input.date).filter((s) => s.startMin === input.startMin);
   const chosen = input.entryId === undefined ? atHour[0] : atHour.find((s) => s.entryId === input.entryId);
@@ -366,7 +378,7 @@ export function changeSession(professor: User, assignmentId: number, input: Sess
   const sessions = following ? weeklySlot(cls, chosen) : atHour.filter((s) => signature(s) === signature(chosen));
   const entryIds = new Set(sessions.map((s) => s.entryId));
   // A lab slot, or one of several groups' meetings, is not attended by the whole roster.
-  const attending = reach.filter((f) => [...entryIds].some((id) => f.followed.attends(id))).map((f) => f.student);
+  const attending = roster.filter((s) => s.entryIds.some((id) => entryIds.has(id)));
   const elsewhere = roster.filter((s) => students?.includes(s.id) && !attending.some((a) => a.id === s.id));
   if (elsewhere.length) throw new TeachingError("slot", elsewhere.map((s) => s.name));
 
@@ -448,7 +460,8 @@ export function revokeChanges(professor: User, assignmentId: number, changeIds: 
   const chosen = [...new Set(changeIds)].map((id) => rows.find((row) => row.id === id));
   if (!chosen.length || chosen.some((row) => !row)) throw new TeachingError("notFound");
   const today = nowLocal().date;
-  if (chosen.some((row) => row!.date < today)) throw new TeachingError("past");
+  // A change that matches no meeting any more shows nowhere, so it can be cleared whenever.
+  if (chosen.some((row) => row!.date < today && row!.entryIds.length)) throw new TeachingError("past");
   // A meeting shared with another group can have that group's row under the one shown.
   const ids = rows.filter((row) => chosen.some((c) => row.id === c!.id
     || (row.date === c!.date && row.studentId === c!.studentId && row.entryIds.some((id) => c!.entryIds.includes(id)))))

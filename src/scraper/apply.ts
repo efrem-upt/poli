@@ -15,7 +15,6 @@ import {
 import type { Catalog } from "./catalog";
 import { acronym, slugify } from "./text";
 import type { NormalizedExam, NormalizedTimetable, SpecRef } from "./types";
-import { reanchorChanges } from "./reanchor";
 
 /** Writes scraped data into the database. Everything here is synchronous SQLite. */
 
@@ -273,7 +272,6 @@ export class Importer {
         ? and(eq(entries.sourceId, sourceId), notInArray(entries.key, [...keep]))
         : eq(entries.sourceId, sourceId);
       this.db.delete(entries).where(stale).run();
-      reanchorChanges(this.db);
       stats.courses = seenCourses.size;
       stats.groups = seenGroups.size;
     });

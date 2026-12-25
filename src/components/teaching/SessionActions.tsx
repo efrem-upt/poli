@@ -25,6 +25,8 @@ interface Props {
   single?: boolean;
   /** Only the students in `roster` have it pending, not the whole class. */
   chosenOnly?: boolean;
+  /** Those of them whose arrangement is the one `current` shows. */
+  preselected?: string[];
 }
 
 type Mode = "move" | "cancel";
@@ -46,7 +48,7 @@ export function SessionActions(props: Props) {
 }
 
 function ChangeForm(props: Props & { mode: Mode; onClose: () => void }) {
-  const { mode, onClose, assignmentId, date, startMin, entryId, current, roster, minDate, maxDate, single, chosenOnly } = props;
+  const { mode, onClose, assignmentId, date, startMin, entryId, current, roster, minDate, maxDate, single, chosenOnly, preselected } = props;
   const { teaching, common } = useT();
   const t = teaching.form;
   const [state, submit, pending] = useActionState(mode === "move" ? moveSessionAction : cancelSessionAction, {});
@@ -77,7 +79,7 @@ function ChangeForm(props: Props & { mode: Mode; onClose: () => void }) {
           <label className="flex min-h-9 items-center gap-2 text-sm"><input type="radio" name="scope" value="following" />{t.scopeFollowing}</label>
         </div>
       </fieldset>}
-      <WhoFields roster={roster} chosenOnly={chosenOnly} />
+      <WhoFields roster={roster} chosenOnly={chosenOnly} preselected={preselected} />
       <Result state={state} />
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className="btn-secondary" onClick={onClose}>{mode === "move" ? common.actions.close : t.keep}</button>

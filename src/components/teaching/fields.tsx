@@ -25,8 +25,16 @@ export function Result({ state }: { state: TeachingState }) {
   );
 }
 
-/** `chosenOnly` leaves out "whole class": the named students are the only choice, preselected. */
-export function WhoFields({ roster, chosenOnly }: { roster: RosterStudent[]; chosenOnly?: boolean }) {
+/**
+ * `whole` is how many of the roster "whole class" means. `chosenOnly` leaves that choice
+ * out: students have to be named, and those in `preselected` start ticked.
+ */
+export function WhoFields({ roster, whole = roster.length, chosenOnly, preselected }: {
+  roster: RosterStudent[];
+  whole?: number;
+  chosenOnly?: boolean;
+  preselected?: string[];
+}) {
   const t = useT().teaching.form;
   const [some, setSome] = useState(!!chosenOnly);
   return (
@@ -34,7 +42,7 @@ export function WhoFields({ roster, chosenOnly }: { roster: RosterStudent[]; cho
       <legend className="label">{t.who}</legend>
       <div className="flex flex-wrap gap-x-5">
         {!chosenOnly && <label className="flex min-h-9 items-center gap-2 text-sm">
-          <input type="radio" name="who" value="all" checked={!some} onChange={() => setSome(false)} />{t.whoAll(roster.length)}
+          <input type="radio" name="who" value="all" checked={!some} onChange={() => setSome(false)} />{t.whoAll(whole)}
         </label>}
         <label className="flex min-h-9 items-center gap-2 text-sm">
           <input type="radio" name="who" value="some" checked={some} onChange={() => setSome(true)} />{t.whoSome}
@@ -45,7 +53,7 @@ export function WhoFields({ roster, chosenOnly }: { roster: RosterStudent[]; cho
           {roster.map((s) => (
             <li key={s.id}>
               <label className="flex min-h-9 items-center gap-2 rounded-lg px-2 py-1 text-sm hover:bg-slate-50">
-                <input type="checkbox" name="student" value={s.id} defaultChecked={chosenOnly} />
+                <input type="checkbox" name="student" value={s.id} defaultChecked={preselected?.includes(s.id)} />
                 <span className="min-w-0 break-words">{s.name} <span className="text-xs text-slate-500">{s.email}</span></span>
               </label>
             </li>

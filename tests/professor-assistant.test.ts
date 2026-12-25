@@ -101,6 +101,12 @@ describe("moving an event that is called a test", () => {
     expect(ask("move my blood test to friday").reply).toBe(messages.en.assistant.basic.noMove);
   });
 
+  it.each([["Ședință cămin", "mută ședința din cămin pe joi"], ["Meeting echipa", "muta meeting de echipa pe joi"]])(
+    "finds %s when the request puts a small word inside the name", (title, request) => {
+      personal(title);
+      expect(ask(request, "ro").ctx.preview).toMatchObject({ title });
+    });
+
   it("says the date is fixed when there is nothing of that name to move", () => {
     expect(ask("move my programming test to thursday").reply).toBe(messages.en.assistant.basic.fixedExam);
     expect(ask("mută testul pe joi").reply).toBe(messages.ro.assistant.basic.fixedExam);

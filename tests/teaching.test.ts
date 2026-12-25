@@ -9,7 +9,7 @@ import { exportItems, toICS } from "@/lib/export";
 import { localFields } from "@/lib/google-event";
 import { eventsBetween, examsForUser, groupBusy } from "@/lib/schedule";
 import { teachingNotices } from "@/lib/teaching-notices";
-import { reanchorChanges } from "@/scraper/reanchor";
+import { reanchorer } from "@/scraper/reanchor";
 import { upcomingExams } from "@/lib/study-plan";
 import {
   addCourseEvent, assignClass, changeSession, classesOf, classRoster, revokeChange, revokeCourseEvent, studentBusy,
@@ -338,9 +338,10 @@ describe("edge cases", () => {
 
   it("follows a class that an import moves to another hour", () => {
     cancel();
+    const imported = reanchorer(getDb());
     getDb().update(entries).set({ startMin: 735 }).where(eq(entries.id, labId)).run();
     expect(labs(ana)).toHaveLength(1);
-    reanchorChanges(getDb());
+    imported();
     expect(labs(ana)).toEqual([]);
   });
 });
@@ -404,31 +405,83 @@ describe("parallel meetings", () => {
     expect(examsForUser(carol)).toHaveLength(1);
   });
 
+  /** What an import does to the timetable, with the changes re-attached around it. */
+  const importing = (rewrite: () => void) => {
+    const done = reanchorer(db());
+    rewrite();
+    done();
+  };
+  const set = (id: number, values: Partial<typeof entries.$inferInsert>) => db().update(entries).set(values).where(eq(entries.id, id)).run();
+  const change = () => classArrangements(cls(), TUE).changes[0];
+
   it("never moves a change onto a slot when an import moves the class", () => {
     choose(carol, slot({ startMin: 840, endMin: 960 }));
     cancel();
-    db().update(entries).set({ day: 3 }).where(eq(entries.id, labId)).run();
-    reanchorChanges(db());
-    expect(classArrangements(cls(), TUE).changes).toEqual([expect.objectContaining({ startMin: 720, entryIds: [] })]);
+    importing(() => set(labId, { day: 3 }));
+    expect(change()).toMatchObject({ startMin: 720, entryIds: [] });
+    expect(rooms(carol)).toEqual(["B2", "B9"]);
+  });
+
+  it("keeps a change on its own slot when an import moves or removes that slot", () => {
+    const first = slot({});
+    const second = slot({ key: "slot-2", room: "B8" });
+    choose(carol, second);
+    cancel(professor, classId, { entryId: first });
+
+    importing(() => set(first, { startMin: 840, endMin: 960 }));
+    expect(change()).toMatchObject({ startMin: 840, publishedRoom: "B9", entryIds: [first] });
+    expect(rooms(carol)).toEqual(["B2", "B8"]);
+
+    importing(() => db().delete(entries).where(eq(entries.id, first)).run());
+    expect(change()).toMatchObject({ publishedRoom: "B9", entryIds: [] });
+    expect(rooms(carol)).toEqual(["B2", "B8"]);
+  });
+
+  it("follows a slot's corrected room, not the later slot held in the old one", () => {
+    const first = slot({});
+    slot({ key: "slot-2", room: "B8" });
+    const later = slot({ key: "slot-3", startMin: 840, endMin: 960 });
+    choose(carol, later);
+    cancel(professor, classId, { entryId: first });
+    importing(() => set(first, { room: "B7" }));
+    expect(change()).toMatchObject({ startMin: 720, publishedRoom: "B7", entryIds: [first] });
     expect(rooms(carol)).toEqual(["B2", "B9"]);
   });
 
   it("keeps a change when an import corrects the room, then the hour", () => {
     cancel();
-    db().update(entries).set({ room: "Z9" }).where(eq(entries.id, labId)).run();
+    importing(() => set(labId, { room: "Z9" }));
     expect(labs(ana)).toEqual([]);
-    reanchorChanges(db());
-    db().update(entries).set({ startMin: 735 }).where(eq(entries.id, labId)).run();
-    reanchorChanges(db());
+    importing(() => set(labId, { startMin: 735 }));
     expect(labs(ana)).toEqual([]);
+  });
+
+  it("tells a student once after a cancel, an undo, an import and a new cancel", () => {
+    cancel();
+    revokeChange(professor, classId, change().id);
+    importing(() => set(labId, { room: "Z9" }));
+    cancel();
+    expect(teachingNotices(ana, "en").map((n) => n.category)).toHaveLength(1);
   });
 
   it("follows a class still ahead that was moved from a day now past", () => {
     move(null, 720, { to: "2026-12-10" });
     vi.setSystemTime(new Date("2026-11-25T08:00:00Z"));
-    db().update(entries).set({ startMin: 735 }).where(eq(entries.id, labId)).run();
-    reanchorChanges(db());
+    importing(() => set(labId, { startMin: 735 }));
     expect(labs(ana, "2026-12-10", "2026-12-10")).toEqual([{ date: "2026-12-10", startMin: 720, by: "ada", room: "C3" }]);
+  });
+
+  it("clears a change that matches nothing, even when its published day has passed", () => {
+    move(null, 720, { to: "2026-12-10" });
+    vi.setSystemTime(new Date("2026-11-25T08:00:00Z"));
+    importing(() => set(labId, { day: 3 }));
+    revokeChange(professor, classId, change().id);
+    expect(classArrangements(cls(), TUE).changes).toEqual([]);
+  });
+
+  it("counts for the whole class only those who get what is set for it", () => {
+    choose(carol, slot({ day: 3 }));
+    expect(classRoster(cls()).map((s) => [s.id, s.inClass])).toEqual([["ana", true], ["bogdan", true], ["carol", false]]);
   });
 
   it("keeps each week's own length when following dates move", () => {

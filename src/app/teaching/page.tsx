@@ -49,7 +49,7 @@ export default async function TeachingPage() {
                   <h2 className="break-words text-base font-semibold">{cls.courseName}</h2>
                   <p className="mt-0.5 text-sm text-slate-600">{messages.common.kinds[cls.kind]} · {cls.groupLabel}</p>
                   <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm text-slate-700">
-                    <p className="flex items-center gap-1.5"><Users size={15} aria-hidden />{t.students(classRoster(cls).length)}</p>
+                    <p className="flex items-center gap-1.5"><Users size={15} aria-hidden />{t.students(classRoster(cls).filter((s) => s.inClass).length)}</p>
                     <p className="flex items-center gap-1.5">
                       <CalendarClock size={15} className="shrink-0" aria-hidden />
                       {next ? `${t.nextSession}: ${describeSlot(next, locale)}` : t.noNextSession}

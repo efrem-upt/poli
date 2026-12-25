@@ -118,7 +118,7 @@ function clashLine(
 }
 
 const targeted = (cls: TeachingClass, studentIds: string[] | null) =>
-  studentIds ? [...new Set(studentIds)] : classRoster(cls).map((s) => s.id);
+  studentIds ? [...new Set(studentIds)] : classRoster(cls).filter((s) => s.inClass).map((s) => s.id);
 
 /* ───────────────────────────── Actions ───────────────────────────── */
 

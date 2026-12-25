@@ -41,12 +41,16 @@ function sessionRows(cls: TeachingClass, today: string, changes: Arrangements) {
       // One student's class moved from a day that has passed to one still ahead.
       const published = publishedSessions(cls, change.date, change.date).find(of);
       if (!published) continue;
-      rows.push(row = { ...published, change: null, individual: [] });
+      rows.push(row = { ...published, entryIds: change.entryIds, change: null, individual: [] });
     }
     row.individual.push(change);
   }
   return rows.sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }
+
+/** Whether two changes put a class at the same time and place, with the same note. */
+const sameArrangement = (a: Arrangements[number], b: Arrangements[number]) =>
+  a.newDate === b.newDate && a.newStartMin === b.newStartMin && a.newEndMin === b.newEndMin && a.room === b.room && a.note === b.note;
 
 /** Rows that say the same thing to different students are shown as one entry. */
 function alike<T>(items: T[], what: (item: T) => unknown[]) {
@@ -133,7 +137,7 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
         </Link>
         <h1 className="page-heading break-words">{cls.courseName}</h1>
         <p className="mt-1 text-sm text-slate-600">
-          {messages.common.kinds[cls.kind]} · {cls.groupLabel} · {t.students(roster.length)}
+          {messages.common.kinds[cls.kind]} · {cls.groupLabel} · {t.students(roster.filter((s) => s.inClass).length)}
         </p>
         {shared.length > 0 && <p className="mt-1 break-words text-sm text-slate-600">{t.sessions.sharedWith(shared.join(", "))}</p>}
       </header>
@@ -187,7 +191,10 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
                           room: shownMove?.room ?? row.room ?? "",
                           note: shownMove?.note ?? "",
                         }}
-                        roster={forAll ? roster : roster.filter((s) => waiting.some((c) => c.studentId === s.id))}
+                        roster={forAll
+                          ? roster.filter((s) => s.entryIds.some((id) => row.entryIds.includes(id)))
+                          : roster.filter((s) => waiting.some((c) => c.studentId === s.id))}
+                        preselected={waiting.filter((c) => sameArrangement(c, waiting[0])).flatMap((c) => c.studentId ?? [])}
                         minDate={minDate}
                         maxDate={maxDate}
                       />

@@ -121,6 +121,9 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   // "testul de sânge" also names the student's own "Test de sânge". Only their own events:
   // "test" alone would also find a course such as Test automation.
   if (!result.events?.length && /\btestul\b/.test(asked)) result = choose(asked = asked.replace(/\btestul\b/, "test"), "personal");
+  // "ședința din cămin" also names "Ședință cămin".
+  const bare = query.replace(/\b(?:de|din)\b/g, " ").replace(/\s+/g, " ").trim();
+  if (!result.events?.length && !result.cannot_move_set_by_professor?.length && bare && bare !== query) result = choose(asked = bare);
   if (!result.events?.length) {
     const fixed = result.cannot_move_set_by_professor?.[0];
     if (fixed) return t.professor.set(fixed.set_by_professor);

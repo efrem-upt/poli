@@ -6,6 +6,7 @@ import { adapterFor } from "./adapters";
 import { genericNormalize } from "./adapters/generic";
 import { distanceSource, distanceTimetable, loadDistanceCalendar } from "./distance";
 import { Importer, applyCatalog } from "./apply";
+import { reanchorer } from "./reanchor";
 import { scrapeCatalog } from "./catalog";
 import {
   classifyLink,
@@ -182,6 +183,8 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
     log.add(`⚠ ${line}`);
   };
 
+  // Set before any timetable is rewritten, and run once every import and retirement is done.
+  let reanchor: (() => void) | undefined;
   try {
     if (options.catalog) {
       log.add("Reading faculties and study programmes from upt.ro…");
@@ -202,6 +205,9 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
       const selected = options.facultyIds?.length ? all.filter((f) => options.facultyIds!.includes(f.id)) : all;
       if (!selected.length) warn("No faculties in the database yet — run the catalog scrape first.");
       log.add(`Target: semester ${semester.number} of ${semester.academicYear}${options.dryRun ? " (dry run)" : ""}.`);
+
+      // Professors' changes name published meetings: follow the ones this run corrects.
+      if (options.timetables && !options.dryRun) reanchor = reanchorer(db);
 
       let distanceCalendar: ReturnType<typeof loadDistanceCalendar> | undefined;
       for (const faculty of selected) {
@@ -409,6 +415,9 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
     failed = true;
     log.add(`✖ ${(err as Error).message}`);
   }
+
+  // After a failure too: what did get imported may have moved meetings.
+  reanchor?.();
 
   const imported = stats.sourcesImported > 0 || stats.faculties > 0;
   const status = failed ? (imported ? "partial" : "failed") : "success";

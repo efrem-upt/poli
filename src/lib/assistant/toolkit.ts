@@ -5,7 +5,7 @@ import { getDb } from "@/db";
 import { courseEvents } from "@/db/schema";
 import { assistant } from "@/i18n/messages/assistant";
 import { common } from "@/i18n/messages/common";
-import { changesBySession, groupsOfEntries, teachingRows, type ClassChange } from "../class-changes";
+import { changesBySession, groupsOfEntries, outranks, teachingRows, type ClassChange } from "../class-changes";
 import type { ChecklistEdit } from "../guide-checklist";
 import type { Locale } from "@/i18n/config";
 import type { User } from "../auth";
@@ -119,7 +119,9 @@ export function professorWeeks(userId: string, e: WeekEntry): ClassChange[] {
   const rows = [...changesBySession(teachingRows([...groups], userId).changes).values()]
     .filter((c) => c.courseKey === e.courseKey && c.kind === e.kind && (c.date >= today || (!c.cancelled && c.newDate >= today)));
   const meetings = meetingsOf(getDb(), rows);
-  return rows.filter((c) => meetings.get(c.id)!.includes(e.entryId)).sort((a, b) => a.date.localeCompare(b.date));
+  // One per date: two groups' rows can name the same meeting, and one outranks the other.
+  const winners = new Map(rows.filter((c) => meetings.get(c.id)!.includes(e.entryId)).sort(outranks).map((c) => [c.date, c]));
+  return [...winners.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /** How the model is told about one of those dates. */

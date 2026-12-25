@@ -7,6 +7,8 @@ CREATE TABLE `class_changes` (
 	`student_id` text,
 	`date` text NOT NULL,
 	`start_min` integer NOT NULL,
+	`published_room` text,
+	`slot_option` integer DEFAULT false NOT NULL,
 	`cancelled` integer DEFAULT false NOT NULL,
 	`auto` integer DEFAULT false NOT NULL,
 	`new_date` text NOT NULL,

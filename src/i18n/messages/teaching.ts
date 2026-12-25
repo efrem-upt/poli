@@ -23,6 +23,7 @@ const en = {
     move: "Move",
     cancel: "Cancel class",
     notHeld: "Not held: the new day has no classes",
+    slotOption: "Alternative slot",
     sharedWith: (groups: string) => `Also attended by ${groups}. Changes and tests here reach them too.`,
     undoFollowing: (n: number) => `Undo this and following (${n} dates)`,
     attention: "No longer matching the timetable",
@@ -69,7 +70,8 @@ const en = {
     skipped: (n: number) =>
       `On ${n === 1 ? "one of these dates" : `${n} of these dates`} the new day is a holiday, in a break or after the end of term, so the class is cancelled then.`,
     kept: (n: number) => (n === 1 ? "One date you had cancelled stays cancelled." : `${n} dates you had cancelled stay cancelled.`),
-    own: (names: string) => `Arranged separately, and unchanged: ${names}. Undo that arrangement if this change should apply there too.`,
+    own: (names: string[]) =>
+      `Arranged separately, and unchanged: ${names.join(", ")}. Undo ${names.length === 1 ? "that arrangement" : "those arrangements"} if this change should apply there too.`,
     added: "Added.",
     clash: (n: number, total: number, several: boolean) =>
       `${n} of ${total} targeted ${total === 1 ? "student" : "students"} already ${n === 1 ? "has" : "have"} something else at that time${several ? " on at least one of the dates" : ""}.`,
@@ -93,7 +95,9 @@ const en = {
     time: "Check the date and time. The end has to be after the start.",
     term: "That date is outside the term.",
     students: "Choose at least one student who follows this class.",
-    slot: "These students do not attend this lab slot:",
+    slot: (names: string[]) => names.length === 1
+      ? `${names[0]} does not attend that session.`
+      : `These students do not attend that session: ${names.join(", ")}.`,
     title: "Write a title.",
     notFound: "This no longer exists. Reload the page.",
   },
@@ -121,6 +125,7 @@ const ro: typeof en = {
     move: "Mută",
     cancel: "Anulează ora",
     notHeld: "Nu se ține: în ziua nouă nu se fac ore",
+    slotOption: "Oră la alegere",
     sharedWith: (groups: string) => `Participă și ${groups}. Modificările și testele de aici ajung și la ei.`,
     undoFollowing: (n: number) => plural("ro", n, {
       one: "Anulează și de aici încolo (1 dată)", few: `Anulează și de aici încolo (${n} date)`, other: `Anulează și de aici încolo (${n} de date)`,
@@ -176,7 +181,9 @@ const ro: typeof en = {
       one: "O dată pe care o anulaseși rămâne anulată.", few: `${n} date pe care le anulaseși rămân anulate.`,
       other: `${n} de date pe care le anulaseși rămân anulate.`,
     }),
-    own: (names: string) => `Au un aranjament separat, care rămâne neschimbat: ${names}. Anulează-l dacă modificarea trebuie să se aplice și acolo.`,
+    own: (names: string[]) => names.length === 1
+      ? `Are un aranjament separat, care rămâne neschimbat: ${names[0]}. Anulează-l dacă modificarea trebuie să se aplice și acolo.`
+      : `Au aranjamente separate, care rămân neschimbate: ${names.join(", ")}. Anulează-le dacă modificarea trebuie să se aplice și acolo.`,
     added: "Adăugat.",
     clash: (n: number, total: number, several: boolean) =>
       `${n} din ${plural("ro", total, { one: "1 student vizat", few: `${total} studenți vizați`, other: `${total} de studenți vizați` })} ${n === 1 ? "are" : "au"} deja altceva în acel interval${several ? " la cel puțin una dintre date" : ""}.`,
@@ -200,7 +207,9 @@ const ro: typeof en = {
     time: "Verifică data și ora. Sfârșitul trebuie să fie după început.",
     term: "Data aleasă este în afara semestrului.",
     students: "Alege cel puțin un student care urmează această activitate.",
-    slot: "Acești studenți nu merg la această oră de laborator:",
+    slot: (names: string[]) => names.length === 1
+      ? `${names[0]} nu merge la această oră.`
+      : `Acești studenți nu merg la această oră: ${names.join(", ")}.`,
     title: "Scrie un titlu.",
     notFound: "Nu mai există. Reîncarcă pagina.",
   },

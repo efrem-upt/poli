@@ -146,7 +146,9 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
       if (event.status === "cancelled" && parent && isClassUid(parent.uid)) {
         const prior: SavedInstance | undefined = previousException?.event;
         if (prior?.hiddenByPoli && prior.etag === event.etag) continue;
-        if (exclusions(parent.remote).has(occurrenceKey(saved.originalStartTime))) {
+        const arriving = events.find(e => e.id === parentId);
+        const key = occurrenceKey(saved.originalStartTime);
+        if (exclusions(parent.remote).has(key) || (arriving && exclusions(arriving as Partial<CalendarTiming>).has(key))) {
           if (prior && prior.status !== "cancelled") saveInstance(user.id, event.id, { ...prior, etag: event.etag, hiddenByPoli: true });
           continue;
         }
@@ -241,10 +243,11 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
       } else if (key === "timing" && isClassUid(link.uid)) {
         // Exclusions Poli wrote for changed weeks are not part of the series the student chose.
         const own = exclusions(link.overrides?.timing);
-        const scheduledNow = exclusions(current.timing);
+        // Compared by week: a new class hour moves every excluded instant.
+        const scheduledNow = new Set([...exclusions(current.timing)].map(weekOf));
         const weeks = new Set([
           ...leftOutWeeks(items.get(link.uid)),
-          ...[...exclusions(link.base.timing)].filter(k => !scheduledNow.has(k)).map(weekOf),
+          ...[...exclusions(link.base.timing)].map(weekOf).filter(week => !scheduledNow.has(week)),
           ...(link.overrides?.timing ? [...exclusions(link.remote)].filter(k => !own.has(k)).map(weekOf) : []),
         ]);
         const chosen = dropExclusions(fields.timing, k => weeks.has(weekOf(k)) && !own.has(k));

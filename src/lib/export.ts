@@ -241,9 +241,10 @@ export function exportItems(user: User, locale: Locale = user.locale ?? "en"): E
     // A series the student moved in Google still leaves out the weeks changed in Poli.
     if (timing) excludedStarts.push(...startsInWeeks(timing, [...(item.replacedWeeks ?? []), ...(item.movedWeeks ?? [])]));
     const moved = instances.flatMap(({ event }): ExportItem[] => {
-      // What a professor set for a week wins over the student's own edit of that date.
+      // What a professor set for a week, or a later one-week move in Poli, wins over this edit.
       const original = event.originalStartTime;
-      if (event.status === "cancelled" || (original && item.replacedWeeks?.includes(mondayOf(campusDate(original))))) return [];
+      const leftOut = [...(item.replacedWeeks ?? []), ...(item.movedWeeks ?? [])];
+      if (event.status === "cancelled" || (original && leftOut.includes(mondayOf(campusDate(original))))) return [];
       const timing = timingOf(event);
       return [{ uid: "instance-" + event.id, title: event.summary ?? master.title, location: event.location ?? master.location,
         description: event.description ?? master.description, ...personalTimes(timing), calendarTiming: timing, alarms: master.alarms }];

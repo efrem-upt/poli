@@ -6,6 +6,7 @@ import type { Locale } from "@/i18n/config";
 import type { User } from "./auth";
 import { changesBySession, groupsOfEntries, outranks, teachingRows } from "./class-changes";
 import { holidaysBetween, isPublicHoliday, type PublicHoliday } from "./holidays";
+import { meetingsOf } from "./meetings";
 import {
   courseChoices,
   currentSemester,
@@ -279,9 +280,9 @@ export function makeupSessions(
   const linked = groupsOfEntries(others.map((e) => e.id));
   const changes = [...changesBySession(teachingRows([...new Set([...linked.values()].flatMap((g) => [...g]))], null).changes
     .filter((c) => c.courseKey === courseKey && c.kind === kind)).values()];
+  const meetings = meetingsOf(db, changes);
   const changeOf = (e: (typeof others)[number], date: string) =>
-    changes.filter((c) => c.date === date && c.startMin === e.startMin && linked.get(e.id)?.has(c.groupId))
-      .sort(outranks).at(-1);
+    changes.filter((c) => c.date === date && meetings.get(c.id)!.includes(e.id)).sort(outranks).at(-1);
   // An entry shared by the student's own group is their own session listed twice (slot options).
   const elsewhere = others.filter((e) => !byEntry.get(e.id)?.some((a) => a.group.id === user.groupId));
 

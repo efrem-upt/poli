@@ -12,6 +12,8 @@ interface Props {
   /** The published date and start time, which name the session. */
   date: string;
   startMin: number;
+  /** The published timetable entry, which tells parallel meetings apart. */
+  entryId: number;
   /** The session as described in headings. */
   when: string;
   /** Where it stands now, to start the move form from. */
@@ -21,6 +23,8 @@ interface Props {
   maxDate: string;
   /** The published day has passed: only this pending class can still be changed. */
   single?: boolean;
+  /** Only the students in `roster` have it pending, not the whole class. */
+  chosenOnly?: boolean;
 }
 
 type Mode = "move" | "cancel";
@@ -41,7 +45,8 @@ export function SessionActions(props: Props) {
   );
 }
 
-function ChangeForm({ mode, onClose, assignmentId, date, startMin, current, roster, minDate, maxDate, single }: Props & { mode: Mode; onClose: () => void }) {
+function ChangeForm(props: Props & { mode: Mode; onClose: () => void }) {
+  const { mode, onClose, assignmentId, date, startMin, entryId, current, roster, minDate, maxDate, single, chosenOnly } = props;
   const { teaching, common } = useT();
   const t = teaching.form;
   const [state, submit, pending] = useActionState(mode === "move" ? moveSessionAction : cancelSessionAction, {});
@@ -61,6 +66,7 @@ function ChangeForm({ mode, onClose, assignmentId, date, startMin, current, rost
       <input type="hidden" name="assignmentId" value={assignmentId} />
       <input type="hidden" name="date" value={date} />
       <input type="hidden" name="startMin" value={startMin} />
+      <input type="hidden" name="entryId" value={entryId} />
       {mode === "move"
         ? <TimeFields dateName="newDate" dateLabel={t.newDate} values={current} minDate={minDate} maxDate={maxDate} />
         : <><p className="text-sm text-slate-700">{t.cancelHint}</p><NoteField /></>}
@@ -71,7 +77,7 @@ function ChangeForm({ mode, onClose, assignmentId, date, startMin, current, rost
           <label className="flex min-h-9 items-center gap-2 text-sm"><input type="radio" name="scope" value="following" />{t.scopeFollowing}</label>
         </div>
       </fieldset>}
-      <WhoFields roster={roster} />
+      <WhoFields roster={roster} chosenOnly={chosenOnly} />
       <Result state={state} />
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className="btn-secondary" onClick={onClose}>{mode === "move" ? common.actions.close : t.keep}</button>

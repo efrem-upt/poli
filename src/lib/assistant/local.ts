@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { chatMessages } from "@/db/schema";
+import { chatMessages, personalEvents } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import { assistant } from "@/i18n/messages/assistant";
 import type { PublicHoliday } from "../holidays";
@@ -84,6 +84,12 @@ function mentionedDate(text: string, today: string) {
   return named && addDays(today, (named[1] - weekday(today) + 7) % 7);
 }
 
+/** Whether a personal event of the student's has a test word in its name. */
+function hasOwnTest(userId: string) {
+  return getDb().select({ title: personalEvents.title }).from(personalEvents).where(eq(personalEvents.userId, userId)).all()
+    .some((event) => ASKS_EXAM.test(fold(event.title)));
+}
+
 function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   const t = assistant[locale];
   const today = nowLocal().date;
@@ -108,11 +114,18 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   // "de" and "din" are filler around a title, but part of one such as "testul de sânge".
   const query = DAY_WORDS.reduce((rest, [pattern]) => rest.replace(pattern, ""), title).replace(/\s+/g, " ").trim()
     .replace(/^(?:(?:de|din)(?: |$))+|(?:(?:^| )(?:de|din))+$/g, "");
-  const result = runTool("choose_event_to_move", { from, title: query || undefined, kind, new_date: target, new_start: newStart }, ctx) as Any;
+  const choose = (name: string, of = kind) =>
+    runTool("choose_event_to_move", { from, title: name || undefined, kind: of, new_date: target, new_start: newStart }, ctx) as Any;
+  let asked = query;
+  let result = choose(asked);
+  // "testul de sânge" also names the student's own "Test de sânge". Only their own events:
+  // "test" alone would also find a course such as Test automation.
+  if (!result.events?.length && /\btestul\b/.test(asked)) result = choose(asked = asked.replace(/\btestul\b/, "test"), "personal");
   if (!result.events?.length) {
     const fixed = result.cannot_move_set_by_professor?.[0];
     if (fixed) return t.professor.set(fixed.set_by_professor);
-    return ASKS_EXAM.test(source) ? t.basic.fixedExam : t.basic.noMove;
+    // With a "test" of their own in the calendar, the student may only need to name it better.
+    return ASKS_EXAM.test(source) && !hasOwnTest(ctx.user.id) ? t.basic.fixedExam : t.basic.noMove;
   }
   const [only] = result.events;
   if (result.events.length === 1 && only.type === "personal" && (target || newStart) && (!time || newStart)) {
@@ -125,7 +138,7 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
       return clashes.length ? `${reply} ${t.preview.overlaps(clashes.join(", "))}.` : reply;
     }
     // The slot might already be the current one. Keep its editor available.
-    runTool("choose_event_to_move", { from, title: query || undefined, kind, new_date: target, new_start: newStart }, ctx);
+    choose(asked, "personal");
   }
   return t.basic.pickEvent + " " + result.events.slice(0, 3).map((e: Any) => `${e.title}, ${formatDate(e.date, { weekday: "short", day: "numeric", month: "short" }, locale)}, ${e.start}`).join(". ") + ".";
 }

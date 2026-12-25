@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b72d5be0-f86f-409d-8b16-7f6a9f237def",
+  "id": "705b3043-52df-4f08-b4ee-0b910bed1db7",
   "prevId": "c2f5b4f3-a063-4e27-95b5-c6444e49e54b",
   "tables": {
     "attendance": {
@@ -560,6 +560,21 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "published_room": {
+          "name": "published_room",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "slot_option": {
+          "name": "slot_option",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
         },
         "cancelled": {
           "name": "cancelled",

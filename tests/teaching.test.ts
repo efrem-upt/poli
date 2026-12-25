@@ -345,6 +345,104 @@ describe("edge cases", () => {
   });
 });
 
+/** As the faculties publish it: a lab of each group's own, and lab slots open to the whole year. */
+describe("parallel meetings", () => {
+  const db = () => getDb();
+  /** A slot either group can choose, in its own room. */
+  const slot = (values: Partial<typeof entries.$inferInsert>) => {
+    const lab = db().select().from(entries).where(eq(entries.id, labId)).get()!;
+    const row = db().insert(entries)
+      .values({ ...lab, id: undefined, key: "slot", rawText: "slot", isSlotOption: true, room: "B9", ...values }).returning().get();
+    db().insert(entryGroups).values([{ entryId: row.id, groupId }, { entryId: row.id, groupId: otherGroup }]).run();
+    return row.id;
+  };
+  const choose = (user: User, slotEntryId: number) => db().insert(userCourses)
+    .values({ userId: user.id, courseId: db().select().from(courses).get()!.id, slotEntryId }).run();
+  const cancel = (who = professor, id = classId, patch: Partial<Parameters<typeof changeSession>[2]> = {}) =>
+    changeSession(who, id, { date: TUE, startMin: 720, studentIds: null, to: null, ...patch });
+  const rooms = (user: User) => labs(user, TUE, TUE).map((e) => e.room).sort();
+  const cls = () => classesOf(professor)[0];
+
+  beforeEach(() => { db().update(entries).set({ room: "B2" }).where(eq(entries.key, "lab-2")).run(); });
+
+  it("keeps the other group's lab at the same hour apart", () => {
+    slot({ day: 3 });
+    assignClass(stranger.id, "ac-programming", otherGroup, "lab");
+    const theirs = classesOf(stranger)[0].id;
+    cancel(stranger, theirs);
+    expect(classSessions(cls(), TUE, TUE).map((s) => s.change)).toEqual([null]);
+    expect(classArrangements(cls(), TUE).changes).toEqual([]);
+
+    move(null);
+    revokeChange(professor, classId, classArrangements(cls(), TUE).changes[0].id);
+    expect(labs(carol)).toEqual([]);
+    expect(labs(ana)).toEqual(published);
+  });
+
+  it("tells a group's lab from a slot held at the same hour", () => {
+    const open = slot({});
+    choose(carol, open);
+    expect(rooms(carol)).toEqual(["B2", "B9"]);
+    expect(classSessions(cls(), TUE, TUE)).toHaveLength(2);
+    expect(failure(() => cancel())).toBe("noSession");
+
+    cancel(professor, classId, { entryId: labId });
+    expect([rooms(ana), rooms(carol)]).toEqual([[], ["B2", "B9"]]);
+    expect(failure(() => cancel(professor, classId, { entryId: labId, studentIds: ["carol"] }))).toBe("slot");
+    expect(cancel(professor, classId, { entryId: open }).reached).toEqual(["carol"]);
+    expect(rooms(carol)).toEqual(["B2"]);
+  });
+
+  it("keeps a group's test from students who only share a slot, unless they are named", () => {
+    choose(carol, slot({ day: 3 }));
+    const test = { type: "test" as const, title: "Pointers", date: THU, startMin: 600, endMin: 660 };
+    addCourseEvent(professor, classId, { ...test, studentIds: null });
+    expect(examsForUser(carol)).toEqual([]);
+    expect(teachingNotices(carol, "en")).toEqual([]);
+    expect(sharedWith(cls())).toEqual([]);
+    addCourseEvent(professor, classId, { ...test, studentIds: ["carol"] });
+    expect(examsForUser(carol)).toHaveLength(1);
+  });
+
+  it("never moves a change onto a slot when an import moves the class", () => {
+    choose(carol, slot({ startMin: 840, endMin: 960 }));
+    cancel();
+    db().update(entries).set({ day: 3 }).where(eq(entries.id, labId)).run();
+    reanchorChanges(db());
+    expect(classArrangements(cls(), TUE).changes).toEqual([expect.objectContaining({ startMin: 720, entryIds: [] })]);
+    expect(rooms(carol)).toEqual(["B2", "B9"]);
+  });
+
+  it("keeps a change when an import corrects the room, then the hour", () => {
+    cancel();
+    db().update(entries).set({ room: "Z9" }).where(eq(entries.id, labId)).run();
+    expect(labs(ana)).toEqual([]);
+    reanchorChanges(db());
+    db().update(entries).set({ startMin: 735 }).where(eq(entries.id, labId)).run();
+    reanchorChanges(db());
+    expect(labs(ana)).toEqual([]);
+  });
+
+  it("follows a class still ahead that was moved from a day now past", () => {
+    move(null, 720, { to: "2026-12-10" });
+    vi.setSystemTime(new Date("2026-11-25T08:00:00Z"));
+    db().update(entries).set({ startMin: 735 }).where(eq(entries.id, labId)).run();
+    reanchorChanges(db());
+    expect(labs(ana, "2026-12-10", "2026-12-10")).toEqual([{ date: "2026-12-10", startMin: 720, by: "ada", room: "C3" }]);
+  });
+
+  it("keeps each week's own length when following dates move", () => {
+    db().update(entries).set({ weeks: "1-10" }).where(eq(entries.id, labId)).run();
+    const lab = db().select().from(entries).where(eq(entries.id, labId)).get()!;
+    const short = db().insert(entries).values({ ...lab, id: undefined, key: "short", weeks: "11-14", endMin: 780 }).returning().get();
+    db().insert(entryGroups).values({ entryId: short.id, groupId }).run();
+    changeSession(professor, classId, {
+      date: TUE, startMin: 720, studentIds: null, following: true, to: { date: THU, startMin: 720, endMin: 840, room: "B1" },
+    });
+    expect(eventsBetween(ana, "2026-12-10", "2026-12-10").map((e) => [e.startMin, e.endMin])).toEqual([[720, 780]]);
+  });
+});
+
 it("makes an address listed in PROFESSOR_EMAILS a professor", () => {
   vi.stubEnv("PROFESSOR_EMAILS", " Ion.Pop@cs.upt.ro ");
   const user = createUser({ email: "ion.pop@cs.upt.ro", name: "Ion Pop", password: "long-password" });

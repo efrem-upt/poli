@@ -30,23 +30,22 @@ function findClass(user: User, id: string, locale: Locale) {
   }
 }
 
-/** Each session still ahead, with the change for the whole class and those for single students. */
+/** Each meeting still ahead, with the change for the whole class and those for single students. */
 function sessionRows(cls: TeachingClass, today: string, changes: Arrangements) {
-  const rows = new Map(classSessions(cls, today, REST_OF_TERM)
-    .map((s) => [`${s.date}|${s.startMin}`, { ...s, individual: [] as Arrangements }]));
+  const rows = classSessions(cls, today, REST_OF_TERM).map((s) => ({ ...s, individual: [] as Arrangements }));
   for (const change of changes) {
     if (change.studentId === null) continue;
-    const key = `${change.date}|${change.startMin}`;
-    let row = rows.get(key);
+    const of = (s: { date: string; entryId: number }) => s.date === change.date && change.entryIds.includes(s.entryId);
+    let row = rows.find(of);
     if (!row) {
       // One student's class moved from a day that has passed to one still ahead.
-      const published = publishedSessions(cls, change.date, change.date).find((s) => s.startMin === change.startMin);
+      const published = publishedSessions(cls, change.date, change.date).find(of);
       if (!published) continue;
-      rows.set(key, row = { ...published, change: null, individual: [] });
+      rows.push(row = { ...published, change: null, individual: [] });
     }
     row.individual.push(change);
   }
-  return [...rows.values()].sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
+  return rows.sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }
 
 /** Rows that say the same thing to different students are shown as one entry. */
@@ -96,14 +95,14 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
     [e.type, e.title, e.date, e.startMin, e.endMin, e.room, e.note, e.studentId === null ? e.id : "students"]);
   const busy = selected ? studentBusy(cls, selected.id, monday, addDays(monday, 6)) : [];
   const shared = sharedWith(cls, locale);
-  // Changes whose session an import has since moved or removed: students no longer see them.
-  const orphans = changes.filter((c) => c.date >= today && !rows.some((r) => r.date === c.date && r.startMin === c.startMin));
-  // The dates one "this and all following" wrote share their time of writing.
-  const fromHere = (change: { updatedAt: number; studentId: string | null; date: string }) => changes
-    .filter((c) => c.updatedAt === change.updatedAt && (c.studentId === null) === (change.studentId === null) && c.date >= change.date);
+  // Changes whose meeting an import has since moved or removed: students no longer see them.
+  const orphans = changes.filter((c) => !c.entryIds.length && (c.date >= today || (!c.cancelled && c.newDate >= today)));
+  // The dates one "this and all following" wrote for a student share their time of writing.
+  const fromHere = (group: Arrangements) => changes
+    .filter((c) => c.date >= group[0].date && group.some((g) => g.studentId === c.studentId && g.updatedAt === c.updatedAt));
   const undo = (group: Arrangements) => {
     if (group[0].date < today) return null;
-    const series = fromHere(group[0]);
+    const series = fromHere(group);
     const dates = new Set(series.map((c) => c.date)).size;
     return (
       <div className="flex flex-wrap gap-x-4">
@@ -148,14 +147,20 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
               const moved = row.change && !row.change.cancelled ? row.change : null;
               const start = moved?.newStartMin ?? row.startMin;
               const end = moved?.newEndMin ?? row.endMin;
-              // A class moved from a day that has passed can still be changed until it takes place.
-              const pending = [row.change, ...row.individual].some((c) => c && !c.cancelled && c.newDate >= today);
+              // A class moved from a day that has passed can still be changed until it takes place,
+              // for the whole class if it was moved for all, else for the students it is pending for.
+              const passed = row.date < today;
+              const stillAhead = (c: { cancelled: boolean; newDate: string }) => !c.cancelled && c.newDate >= today;
+              const forAll = !passed || (!!row.change && stillAhead(row.change));
+              const waiting = forAll ? [] : row.individual.filter(stillAhead);
+              const shownMove = moved ?? (waiting[0] && !waiting[0].cancelled ? waiting[0] : null);
               const change = row.change && changes.find((c) => c.id === row.change!.id);
               return (
-                <li key={`${row.date}|${row.startMin}`} className="space-y-2 py-4">
+                <li key={`${row.date}|${row.entryId}`} className="space-y-2 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
                     <div className="min-w-0">
                       <p className={`font-medium ${row.change ? "text-slate-500 line-through" : ""}`}>{capitalize(describeSlot(row, locale))}</p>
+                      {row.isSlotOption && <p className="text-xs text-slate-500">{t.sessions.slotOption}</p>}
                       {row.change && (
                         <>
                           <p className={`text-sm font-medium ${row.change.cancelled ? "text-red-700" : "text-amber-800"}`}>
@@ -166,21 +171,23 @@ export default async function ClassPage({ params, searchParams }: PageProps<"/te
                         </>
                       )}
                     </div>
-                    {(row.date >= today || pending) && (
+                    {(forAll || waiting.length > 0) && (
                       <SessionActions
-                        single={row.date < today}
+                        single={passed}
+                        chosenOnly={!forAll}
                         assignmentId={cls.id}
                         date={row.date}
                         startMin={row.startMin}
+                        entryId={row.entryId}
                         when={describeSlot({ ...row, room: null }, locale)}
                         current={{
-                          date: moved?.newDate ?? row.date,
-                          start: formatMinutes(start),
-                          end: end > start ? formatMinutes(end) : "",
-                          room: moved?.room ?? row.room ?? "",
-                          note: moved?.note ?? "",
+                          date: shownMove?.newDate ?? row.date,
+                          start: formatMinutes(shownMove?.newStartMin ?? start),
+                          end: (shownMove?.newEndMin ?? end) > (shownMove?.newStartMin ?? start) ? formatMinutes(shownMove?.newEndMin ?? end) : "",
+                          room: shownMove?.room ?? row.room ?? "",
+                          note: shownMove?.note ?? "",
                         }}
-                        roster={roster}
+                        roster={forAll ? roster : roster.filter((s) => waiting.some((c) => c.studentId === s.id))}
                         minDate={minDate}
                         maxDate={maxDate}
                       />

@@ -1,35 +1,39 @@
-import { and, eq, gte, isNull } from "drizzle-orm";
+import { and, eq, gte, isNull, or } from "drizzle-orm";
 import type { DB } from "@/db";
-import { classChanges, courses, entries, entryGroups, semesters } from "@/db/schema";
-import { mondayOf, nowLocal, occursInWeek, weekday } from "@/lib/time";
+import { classChanges } from "@/db/schema";
+import { entryFinder, meetingsOf } from "@/lib/meetings";
+import { nowLocal } from "@/lib/time";
 
 /**
- * Keeps professors' changes on their sessions when an import moves a class to another
- * hour of the same day. A change is re-pointed only when one hour is left that it can
- * mean; the others are listed on the professor's class page.
+ * Keeps professors' changes on their meetings when an import corrects the timetable. A
+ * corrected room becomes the one a change names. A meeting moved to another hour of the
+ * same day is followed when one hour is left that the change can mean: same room, same
+ * kind of slot. The others are listed on the professor's class page.
  */
 export function reanchorChanges(db: DB) {
-  const pending = db.select().from(classChanges)
-    .where(and(isNull(classChanges.revokedAt), gte(classChanges.date, nowLocal().date))).all();
+  const today = nowLocal().date;
+  // Still to come: the published day, or the day the class was moved to.
+  const pending = db.select().from(classChanges).where(and(isNull(classChanges.revokedAt),
+    or(gte(classChanges.date, today), and(eq(classChanges.cancelled, false), gte(classChanges.newDate, today))))).all();
+  const on = entryFinder(db);
+  const meetings = meetingsOf(db, pending);
   for (const change of pending) {
-    const rows = db.select({ entry: entries, weeks: semesters.teachingWeeks, start: semesters.startDate, end: semesters.endDate })
-      .from(entryGroups)
-      .innerJoin(entries, eq(entries.id, entryGroups.entryId))
-      .innerJoin(courses, eq(courses.id, entries.courseId))
-      .innerJoin(semesters, eq(semesters.id, entries.semesterId))
-      .where(and(eq(entryGroups.groupId, change.groupId), eq(courses.key, change.courseKey), eq(entries.kind, change.kind),
-        eq(entries.day, weekday(change.date))))
-      .all();
-    const starts = new Set(rows.flatMap(({ entry, weeks, start, end }) => {
-      const index = (JSON.parse(weeks) as string[]).indexOf(mondayOf(change.date));
-      const teachingWeek = change.date >= start && change.date <= end && index >= 0 ? index + 1 : null;
-      return occursInWeek(entry.weeks, teachingWeek, mondayOf(change.date)) ? [entry.startMin] : [];
-    }));
-    if (starts.has(change.startMin) || starts.size !== 1) continue;
+    const at = on(change);
+    const [named] = meetings.get(change.id)!;
+    if (named !== undefined) {
+      const { room } = at.find((e) => e.id === named)!;
+      if (room !== change.publishedRoom) {
+        db.update(classChanges).set({ publishedRoom: room }).where(eq(classChanges.id, change.id)).run();
+      }
+      continue;
+    }
+    const starts = new Set(at.filter((e) => e.room === change.publishedRoom && e.isSlotOption === change.slotOption).map((e) => e.startMin));
+    if (starts.size !== 1) continue;
     const [startMin] = starts;
-    // A change already made for the session at its new hour stands.
+    // A change already made for the meeting at its new hour stands.
     const taken = pending.some((c) => c.id !== change.id && c.courseKey === change.courseKey && c.groupId === change.groupId
-      && c.kind === change.kind && c.studentId === change.studentId && c.date === change.date && c.startMin === startMin);
+      && c.kind === change.kind && c.studentId === change.studentId && c.date === change.date && c.startMin === startMin
+      && c.publishedRoom === change.publishedRoom && c.slotOption === change.slotOption);
     if (taken) continue;
     // A cancellation that names the old hour names the new one; a move keeps the hour chosen for it.
     const asPublished = change.cancelled && change.newDate === change.date && change.newStartMin === change.startMin;

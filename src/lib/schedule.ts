@@ -36,6 +36,7 @@ import { campusRoomCode, campusRoomSite } from "./campuspath/known-room";
 import { examAudience } from "./exam-audience";
 import { sharedEventsFor } from "./group-events";
 import { isPublicHoliday } from "./holidays";
+import { meetingsOf } from "./meetings";
 import { calendarSlices, editorInterval } from "./calendar-timing";
 import { applyGoogleSchedule, googleHiddenClasses, resetGoogleClass } from "./google-schedule";
 import { addDays, dayName, daysBetween, describeWeeks, formatMinutes, isDatedMeeting, mondayOf, occursInWeek, weekday } from "./time";
@@ -463,10 +464,12 @@ export interface FollowedClass {
  * group, or one with a meeting that group attends too (a shared lecture, a lab slot).
  * `attends` says whether a timetable entry is one of the student's meetings.
  */
-export function followedClasses(user: Pick<User, "id" | "groupId" | "year">) {
+export function followedClasses(user: Pick<User, "id" | "groupId" | "year">, semesterId?: number) {
   const byGroup = new Map<string, FollowedClass>();
-  const meetings: Array<{ entryId: number; kind: EntryKind; cls: FollowedClass }> = [];
-  const terms = user.groupId ? getDb().select().from(semesters).all().map(withTeachingWeeks) : [];
+  const meetings: Array<{ entryId: number; kind: EntryKind; slot: boolean; cls: FollowedClass }> = [];
+  const terms = user.groupId
+    ? getDb().select().from(semesters).where(semesterId ? eq(semesters.id, semesterId) : undefined).all().map(withTeachingWeeks)
+    : [];
   for (const semester of terms) {
     const choices = new Map(courseChoices(user, semester).map((c) => [c.courseId, c]));
     for (const { entry, course, extraGroupId } of loadStudent(user, semester.id)) {
@@ -475,18 +478,53 @@ export function followedClasses(user: Pick<User, "id" | "groupId" | "year">) {
       const groupId = extraGroupId ?? user.groupId!;
       const cls = { courseId: course.id, courseKey: course.key, groupId, name: course.name, abbr: course.abbreviation };
       byGroup.set(classKey(course.key, groupId), cls);
-      if (!entry.isSlotOption || choice.chosenSlotId === entry.id) meetings.push({ entryId: entry.id, kind: entry.kind, cls });
+      if (!entry.isSlotOption || choice.chosenSlotId === entry.id) {
+        meetings.push({ entryId: entry.id, kind: entry.kind, slot: entry.isSlotOption, cls });
+      }
     }
   }
   let linked: ReturnType<typeof groupsOfEntries> | undefined;
   return {
-    of(row: { courseKey: string; groupId: number; kind: EntryKind }): FollowedClass | undefined {
+    /**
+     * With `fixedOnly`, a lab slot open to other groups does not make their class the
+     * student's: what a group's professor sets for "the whole class" is for that class.
+     */
+    of(row: { courseKey: string; groupId: number; kind: EntryKind }, { fixedOnly = false } = {}): FollowedClass | undefined {
       const own = byGroup.get(classKey(row.courseKey, row.groupId));
       if (own) return own;
       linked ??= groupsOfEntries(meetings.map((m) => m.entryId));
-      return meetings.find((m) => m.cls.courseKey === row.courseKey && m.kind === row.kind && linked!.get(m.entryId)?.has(row.groupId))?.cls;
+      const through = meetings.filter((m) => m.cls.courseKey === row.courseKey && m.kind === row.kind && linked!.get(m.entryId)?.has(row.groupId));
+      const slotsCount = !fixedOnly || through.every((m) => !m.slot) || !hasFixedMeetings(row);
+      return (slotsCount ? through[0] : through.find((m) => !m.slot))?.cls;
     },
     attends: (entryId: number) => meetings.some((m) => m.entryId === entryId),
+  };
+}
+
+/** Whether a group's class has meetings everyone in it attends, besides alternative slots. */
+function hasFixedMeetings(row: { courseKey: string; groupId: number; kind: EntryKind }) {
+  return !!getDb().select({ id: entries.id }).from(entryGroups)
+    .innerJoin(entries, eq(entries.id, entryGroups.entryId))
+    .innerJoin(courses, eq(courses.id, entries.courseId))
+    .where(and(eq(entryGroups.groupId, row.groupId), eq(courses.key, row.courseKey), eq(entries.kind, row.kind), eq(entries.isSlotOption, false)))
+    .get();
+}
+
+/** `followedClasses` for many students: those with no choices of their own share one answer. */
+export function followedByMany(students: Array<Pick<User, "id" | "groupId" | "year">>, semesterId: number) {
+  const db = getDb();
+  const ids = students.map((s) => s.id);
+  const personal = new Set(ids.length ? [
+    ...db.selectDistinct({ id: userCourses.userId }).from(userCourses).where(inArray(userCourses.userId, ids)).all(),
+    ...db.selectDistinct({ id: userExtraCourses.userId }).from(userExtraCourses).where(inArray(userExtraCourses.userId, ids)).all(),
+  ].map((row) => row.id) : []);
+  const shared = new Map<string, ReturnType<typeof followedClasses>>();
+  return (student: Pick<User, "id" | "groupId" | "year">) => {
+    if (personal.has(student.id)) return followedClasses(student, semesterId);
+    const key = `${student.groupId}|${student.year}`;
+    let followed = shared.get(key);
+    if (!followed) shared.set(key, followed = followedClasses(student, semesterId));
+    return followed;
   };
 }
 
@@ -506,7 +544,7 @@ function studentTeaching(user: Pick<User, "id" | "groupId" | "year">): StudentTe
   return {
     changes: changesBySession(rows.changes.filter((c) => followed.of(c))),
     events: rows.events.flatMap((e) => {
-      const course = followed.of(e);
+      const course = followed.of(e, { fixedOnly: e.studentId === null });
       return course ? [{ ...e, course }] : [];
     }),
   };
@@ -532,23 +570,17 @@ function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Seme
   /** Ids of the changes that reach a session this student attends. */
   const applied = new Set<number>();
   const rows = teaching.changes.size ? loadStudent(user, semester.id) : [];
-  const linked = groupsOfEntries(rows.map((r) => r.entry.id));
+  const meetings = meetingsOf(getDb(), [...teaching.changes.values()]);
   const shown = new Set(week.map((e) => e.entryId));
   // A class the student deleted in Google stays deleted, whatever changes for the group.
   if (rows.length) for (const id of googleHiddenClasses(user.id)) shown.delete(id);
   /** The change in force for one meeting on one date: two groups' rows can name the same one. */
   const winners = new Map<string, ChangedSession>();
   const choices = new Map(rows.length ? courseChoices(user, semester).map((c) => [c.courseId, c]) : []);
-  // Dated meetings can fall in the exam session, and professors can change those too.
-  const last = semester.examEnd && semester.examEnd > semester.endDate ? semester.examEnd : semester.endDate;
   for (const change of teaching.changes.values()) {
-    if (change.date < semester.startDate || change.date > last) continue;
-    const monday = mondayOf(change.date);
-    const n = teachingWeek(semester, change.date);
+    const named = meetings.get(change.id)!;
     for (const { entry, course } of rows) {
-      if (course.key !== change.courseKey || !linked.get(entry.id)?.has(change.groupId)) continue;
-      if (entry.kind !== change.kind || entry.startMin !== change.startMin || entry.day !== weekday(change.date)) continue;
-      if (!occursInWeek(entry.weeks, n, monday)) continue;
+      if (!named.includes(entry.id)) continue;
       // Only the lab slot the student attends; and a change made for the whole group leaves
       // a class the student hid as hidden.
       if (entry.isSlotOption && choices.get(course.id)?.chosenSlotId !== entry.id) continue;
@@ -1032,15 +1064,14 @@ export function groupBusy(groupId: number, from: string, to: string) {
   const linked = groupsOfEntries(week.map((e) => e.entryId));
   // What professors set for the whole group. Arrangements with single students are theirs.
   const rows = teachingRows(sharingGroups([groupId]), null);
+  const meetings = meetingsOf(getDb(), rows.changes);
   const shares = (e: WeekEntry, row: { courseKey: string; groupId: number; kind: EntryKind }) =>
     e.courseKey === row.courseKey && e.kind === row.kind && !!linked.get(e.entryId)?.has(row.groupId);
   /** The change in force for each of the group's meetings, by entry and published date. */
   const changes = new Map<string, { change: ClassChange; title: string }>();
   for (const change of [...rows.changes].sort(outranks)) {
     for (const e of week) {
-      if (e.startMin === change.startMin && e.day === weekday(change.date) && shares(e, change)) {
-        changes.set(`${e.entryId}|${change.date}`, { change, title: e.title });
-      }
+      if (meetings.get(change.id)!.includes(e.entryId)) changes.set(`${e.entryId}|${change.date}`, { change, title: e.title });
     }
   }
   const busy: Array<{ date: string; startMin: number; endMin: number; title: string }> = [];

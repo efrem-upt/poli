@@ -712,6 +712,9 @@ export const classChanges = sqliteTable("class_changes", {
   /** The published date and start time of the session being changed. */
   date: text("date").notNull(),
   startMin: integer("start_min").notNull(),
+  /** The published room and whether it is an alternative slot: they tell parallel meetings apart. */
+  publishedRoom: text("published_room"),
+  slotOption: integer("slot_option", { mode: "boolean" }).notNull().default(false),
   cancelled: integer("cancelled", { mode: "boolean" }).notNull().default(false),
   /** Cancelled by a "this and all following" move, because the new day holds no classes. */
   auto: integer("auto", { mode: "boolean" }).notNull().default(false),

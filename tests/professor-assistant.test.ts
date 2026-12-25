@@ -91,6 +91,16 @@ describe("moving an event that is called a test", () => {
     expect(ctx.preview).toMatchObject({ title, date: THU });
   });
 
+  it("finds the student's own test when the article differs", () => {
+    personal("Test de sânge");
+    expect(ask("mută testul de sânge pe joi", "ro").ctx.preview).toMatchObject({ title: "Test de sânge" });
+  });
+
+  it("asks which event when the student's own test is further ahead than the search", () => {
+    getDb().insert(personalEvents).values({ userId: ana.id, title: "Blood test", date: "2026-12-15", startMin: 600, endMin: 660 }).run();
+    expect(ask("move my blood test to friday").reply).toBe(messages.en.assistant.basic.noMove);
+  });
+
   it("says the date is fixed when there is nothing of that name to move", () => {
     expect(ask("move my programming test to thursday").reply).toBe(messages.en.assistant.basic.fixedExam);
     expect(ask("mută testul pe joi").reply).toBe(messages.ro.assistant.basic.fixedExam);

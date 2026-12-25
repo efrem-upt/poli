@@ -14,9 +14,9 @@ export type CourseEvent = typeof courseEvents.$inferSelect & { professor: string
 /** One class as a student follows it: a course, through one group. */
 export const classKey = (courseKey: string, groupId: number) => `${courseKey}|${groupId}`;
 
-/** One published session of a class, named by what a change stores about it. */
-export const sessionKey = (s: { courseKey: string; groupId: number; kind: string; date: string; startMin: number }) =>
-  `${s.courseKey}|${s.groupId}|${s.kind}|${s.date}|${s.startMin}`;
+/** One published meeting on one date, named by what a change stores about it. */
+export const sessionKey = (c: ClassChange) =>
+  `${c.courseKey}|${c.groupId}|${c.kind}|${c.date}|${c.startMin}|${c.slotOption}|${c.publishedRoom ?? ""}`;
 
 /** Events a professor controls: what a student edits or deletes in Google does not stick. */
 export const isProfessorUid = (uid: string) => /^(change|session|assessment)-\d+$/.test(uid);
@@ -70,7 +70,7 @@ export function teachingRows(groupIds: number[], studentId: string | null, { wit
 }
 
 /** Positive when `a` is in force rather than `b`: made for the student beats for the group, then the later one. */
-export const outranks = (a: ClassChange, b: ClassChange) =>
+export const outranks = (a: Pick<ClassChange, "studentId" | "updatedAt">, b: Pick<ClassChange, "studentId" | "updatedAt">) =>
   Number(a.studentId !== null) - Number(b.studentId !== null) || a.updatedAt - b.updatedAt;
 
 /** The change in force for each session: one made for the student beats one for the group. */

@@ -224,6 +224,20 @@ describe("a single date the student edited in Google", () => {
     expect(instances()).toHaveLength(1);
   });
 
+  it("stays replaced when the student then moves that week in Poli", async () => {
+    getDb().insert(occurrenceOverrides)
+      .values({ userId: student.id, entryId: labId, date: TUE, newDate: FRI, startMin: 600, endMin: 720 }).run();
+    await sync();
+    google.remove("mine");
+    await sync();
+    expect(labs()).toEqual([[FRI, 600]]);
+    expect(instances()).toEqual([]);
+    const writes = google.writes.length;
+    await sync();
+    expect(google.writes).toHaveLength(writes);
+    expect(google.events.get("mine")?.status).toBe("cancelled");
+  });
+
   it("is kept when the student edits it again, or Google removes it, as the change is uploaded", async () => {
     move();
     google.beforePatch = () => {

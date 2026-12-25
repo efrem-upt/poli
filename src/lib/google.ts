@@ -37,7 +37,7 @@ async function syncReplacedInstances(userId: string, links: Link[], items: Map<s
     const item = items.get(series.get(row.parentId) ?? "");
     let edit: SavedInstance = row.event;
     if (!item || !edit.originalStartTime || edit.status === "cancelled") continue;
-    const hide = !!item.replacedWeeks?.includes(mondayOf(campusDate(edit.originalStartTime)));
+    const hide = leftOutWeeks(item).includes(mondayOf(campusDate(edit.originalStartTime)));
     if (hide === !!edit.hiddenByPoli) continue;
     let body: object = { status: "cancelled" };
     if (!hide) {

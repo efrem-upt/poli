@@ -63,6 +63,7 @@ function session(form: FormData): Omit<SessionChange, "to"> {
   return {
     date: date(form, "date"),
     startMin: id(form.get("startMin")),
+    entryId: id(form.get("entryId")),
     studentIds: who(form),
     note: text(form, "note"),
     following: scope === "following",
@@ -78,7 +79,7 @@ async function run(work: (professor: User, t: Messages["teaching"]) => string[])
     return { done };
   } catch (error) {
     if (!(error instanceof TeachingError)) throw error;
-    return { error: [t.errors[error.code], error.detail].filter(Boolean).join(" ") };
+    return { error: error.code === "slot" ? t.errors.slot(error.names) : t.errors[error.code] };
   }
 }
 
@@ -136,15 +137,15 @@ export async function moveSessionAction(_prev: TeachingState, form: FormData): P
     const clash = clashLine(t, cls, result.reached, (studentId) => {
       const slots = classSessions(cls, base.date, REST_OF_TERM, studentId).flatMap(({ date, startMin, change }) =>
         affected.has(date) && startMin === base.startMin && change && !change.cancelled
-          && change.newDate === addDays(date, shift) && change.newStartMin === to.startMin && change.newEndMin === to.endMin
-          ? [{ date: change.newDate, startMin: to.startMin, endMin: to.endMin }] : []);
+          && change.newDate === addDays(date, shift) && change.newStartMin === to.startMin
+          ? [{ date: change.newDate, startMin: to.startMin, endMin: change.newEndMin }] : []);
       return { slots, own: slots };
     }, affected.size > 1);
     return [
       t.result.moved(result.dates.length),
       ...(result.skipped ? [t.result.skipped(result.skipped)] : []),
       ...(result.kept ? [t.result.kept(result.kept)] : []),
-      ...(result.own.length ? [t.result.own(result.own.join(", "))] : []),
+      ...(result.own.length ? [t.result.own(result.own)] : []),
       ...clash,
     ];
   });
@@ -153,7 +154,7 @@ export async function moveSessionAction(_prev: TeachingState, form: FormData): P
 export async function cancelSessionAction(_prev: TeachingState, form: FormData): Promise<TeachingState> {
   return run((professor, t) => {
     const result = changeSession(professor, id(form.get("assignmentId")), { ...session(form), to: null });
-    return [t.result.cancelled(result.dates.length), ...(result.own.length ? [t.result.own(result.own.join(", "))] : [])];
+    return [t.result.cancelled(result.dates.length), ...(result.own.length ? [t.result.own(result.own)] : [])];
   });
 }
 

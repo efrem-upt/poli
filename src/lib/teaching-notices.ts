@@ -5,11 +5,12 @@ import { semesters, userExtraCourses } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import { messages } from "@/i18n/messages";
 import type { User } from "./auth";
-import { changesBySession, groupsOfEntries, sharingGroups, teachingRows, type ClassChange } from "./class-changes";
+import { changesBySession, sharingGroups, teachingRows, type ClassChange } from "./class-changes";
 import { kindLabel } from "./kinds";
+import { meetingsOf } from "./meetings";
 import type { NotificationLink } from "./notification-timing";
 import { followedClasses, professorChanges, studentWeek, type Semester } from "./schedule";
-import { addDays, capitalize, formatDate, formatMinutes, localInstant, nowLocal, weekday } from "./time";
+import { addDays, capitalize, formatDate, formatMinutes, localInstant, nowLocal } from "./time";
 
 /** Something a professor changed or added that reaches this student and is still ahead. */
 export interface TeachingNotice extends NotificationLink {
@@ -44,10 +45,11 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
   const endOf = (date: string) => localInstant(`${addDays(date, 1)}T00:00`)!;
   const notices: TeachingNotice[] = [];
 
-  const changes = rows.changes.filter(classOf);
+  const changes = rows.changes.filter((c) => classOf(c));
+  const meetings = meetingsOf(db, changes);
   const active = changesBySession(changes.filter((c) => c.revokedAt === null));
   // A withdrawn change is news only while nothing else is in force for that session.
-  const meeting = (c: ClassChange) => `${c.courseKey}|${c.kind}|${c.date}|${c.startMin}`;
+  const meeting = (c: ClassChange) => `${c.courseKey}|${c.kind}|${c.date}|${c.startMin}|${c.slotOption}|${c.publishedRoom ?? ""}`;
   const held = new Set([...active.values()].map(meeting));
   const restored = new Map(changes.filter((c) => c.revokedAt !== null && !held.has(meeting(c)))
     .sort((a, b) => a.updatedAt - b.updatedAt).map((c) => [meeting(c), c]));
@@ -66,15 +68,13 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
     if (term) {
       let view = views.get(term.id);
       if (!view) views.set(term.id, view = termView(user, term));
-      const linked = groupsOfEntries(view.week.map((e) => e.entryId));
-      const attended = view.week.find((e) => e.courseKey === change.courseKey && linked.get(e.entryId)?.has(change.groupId)
-        && e.kind === change.kind && e.officialStartMin === change.startMin && e.officialDay === weekday(change.date));
+      const attended = view.week.find((e) => meetings.get(change.id)!.includes(e.entryId));
       // A change to a lab slot the student does not attend is not theirs to hear about.
       if (change.revokedAt === null ? !view.applied.has(change.id) : !attended) continue;
       entryId = view.moved.find((x) => x.change.id === change.id)?.entry.id ?? attended?.entryId;
     }
     const status = change.revokedAt !== null ? "restored" : change.cancelled ? "cancelled" : "moved";
-    const key = [change.courseKey, change.groupId, change.kind, change.studentId ?? "", change.startMin, status, change.updatedAt].join("|");
+    const key = [change.courseKey, change.groupId, change.kind, change.studentId ?? "", change.startMin, change.publishedRoom ?? "", status, change.updatedAt].join("|");
     const item = { change, entryId, first, last: dates[1] };
     const list = grouped.get(key);
     if (list) list.push(item);
@@ -111,7 +111,7 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
   }
 
   for (const event of rows.events) {
-    const found = classOf(event);
+    const found = classOf(event, { fixedOnly: event.studentId === null });
     if (!found || event.date < today) continue;
     const withdrawn = event.revokedAt !== null;
     notices.push({

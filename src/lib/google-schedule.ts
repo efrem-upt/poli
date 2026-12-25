@@ -114,6 +114,7 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
       const originalDate = campusDate(event.originalStartTime!);
       const original = template(originalDate);
       if (!original || (original.entryId && replaced(original.entryId, originalDate))) continue;
+      if (movedOnce.has(link.uid + "|" + mondayOf(originalDate))) continue;
       for (const slice of slices) {
         result.push(applyText({ ...original, ...slice, originalDate: undefined, privateCalendarEdit: true,
           attendanceOccurrence: original.personalEditor?.pattern || edits.timing?.recurrence?.length ? occurrenceKey(event.originalStartTime!) : originalDate,

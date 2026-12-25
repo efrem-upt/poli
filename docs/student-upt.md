@@ -41,8 +41,9 @@ identity system.
 
 - A change is for a date: one session, or that session and all later ones. The faculty's
   published timetable is never rewritten, so a new import does not erase the change. If an
-  import corrects the room or the hour, the change follows. If it moves the class to another
-  day or removes it, the professor's page lists the change so it can be made again.
+  import corrects the room or the hour, the change follows. If it changes both, moves the
+  class to another day or removes it, the professor's page lists the change so it can be made
+  again.
 - It can be for the whole class or for chosen students. A change to a lecture or other
   meeting shared by several groups reaches all of them.
 - "Whole class" for a test or extra class does not include students of other groups who only

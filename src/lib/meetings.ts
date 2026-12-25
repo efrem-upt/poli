@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { DB } from "@/db";
 import { courses, entries, entryGroups, semesters, type EntryKind } from "@/db/schema";
 import { mondayOf, occursInWeek, weekday } from "./time";
@@ -26,19 +26,23 @@ export interface MeetingRef extends ClassOnDate {
   slotOption: boolean;
 }
 
-/** Finds the entries of a class on a date, reading the timetable once per class and weekday. */
+/**
+ * Finds the entries of a class on a date, reading the timetable once per class and weekday.
+ * With no group, those of the course in any group.
+ */
 export function entryFinder(db: DB) {
   const cache = new Map<string, Array<{ entry: Entry; start: string; end: string; last: string; weeks: string[] }>>();
-  return ({ courseKey, groupId, kind, date }: ClassOnDate): Entry[] => {
+  return ({ courseKey, groupId, kind, date }: Omit<ClassOnDate, "groupId"> & { groupId: number | null }): Entry[] => {
     const day = weekday(date);
     const key = `${groupId}|${courseKey}|${kind}|${day}`;
     let rows = cache.get(key);
     if (!rows) {
-      cache.set(key, rows = db.select({ entry: entries, semester: semesters }).from(entryGroups)
-        .innerJoin(entries, eq(entries.id, entryGroups.entryId))
+      const attended = groupId === null ? undefined
+        : inArray(entries.id, db.select({ id: entryGroups.entryId }).from(entryGroups).where(eq(entryGroups.groupId, groupId)));
+      cache.set(key, rows = db.select({ entry: entries, semester: semesters }).from(entries)
         .innerJoin(courses, eq(courses.id, entries.courseId))
         .innerJoin(semesters, eq(semesters.id, entries.semesterId))
-        .where(and(eq(entryGroups.groupId, groupId), eq(courses.key, courseKey), eq(entries.kind, kind), eq(entries.day, day)))
+        .where(and(attended, eq(courses.key, courseKey), eq(entries.kind, kind), eq(entries.day, day)))
         .all()
         .map(({ entry, semester: s }) => ({
           entry, start: s.startDate, end: s.endDate, weeks: JSON.parse(s.teachingWeeks) as string[],

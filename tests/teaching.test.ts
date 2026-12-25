@@ -456,6 +456,25 @@ describe("parallel meetings", () => {
     expect(labs(ana)).toEqual([]);
   });
 
+  it("follows a dated session re-timed to an hour that another date uses", () => {
+    set(labId, { weeks: TUE });
+    const lab = db().select().from(entries).where(eq(entries.id, labId)).get()!;
+    const other = db().insert(entries).values({ ...lab, id: undefined, key: "dated", weeks: "2026-12-08", startMin: 840, endMin: 960 }).returning().get();
+    db().insert(entryGroups).values({ entryId: other.id, groupId }).run();
+    cancel();
+    importing(() => set(labId, { startMin: 840, endMin: 960 }));
+    expect(change()).toMatchObject({ startMin: 840, entryIds: [labId] });
+    expect(labs(ana, TUE, TUE)).toEqual([]);
+  });
+
+  it("keeps a slot's change when the list of slots shrinks to one", () => {
+    const only = slot({});
+    choose(carol, only);
+    cancel(professor, classId, { entryId: only });
+    importing(() => set(only, { isSlotOption: false }));
+    expect(rooms(carol)).toEqual(["B2"]);
+  });
+
   it("tells a student once after a cancel, an undo, an import and a new cancel", () => {
     cancel();
     revokeChange(professor, classId, change().id);

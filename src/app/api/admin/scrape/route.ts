@@ -5,7 +5,7 @@ import { getDb } from "@/db";
 import { scrapeRuns } from "@/db/schema";
 import { getT } from "@/i18n/server";
 import { getUser } from "@/lib/auth";
-import { runScrape } from "@/scraper/engine";
+import { runScrape, shownRun } from "@/scraper/engine";
 
 const Body = z.object({
   catalog: z.boolean(),
@@ -53,7 +53,7 @@ export async function GET(request: Request) {
   const id = Number(new URL(request.url).searchParams.get("run"));
   if (id) {
     const run = db.select().from(scrapeRuns).where(eq(scrapeRuns.id, id)).get();
-    return run ? Response.json({ run }) : Response.json({ error: t.unknownRun }, { status: 404 });
+    return run ? Response.json({ run: shownRun(run) }) : Response.json({ error: t.unknownRun }, { status: 404 });
   }
-  return Response.json({ runs: db.select().from(scrapeRuns).orderBy(desc(scrapeRuns.id)).limit(10).all() });
+  return Response.json({ runs: db.select().from(scrapeRuns).orderBy(desc(scrapeRuns.id)).limit(10).all().map(shownRun) });
 }

@@ -89,11 +89,23 @@ const EXAM_RE = /examen|sesiun|restan|evalu|programar/i;
 const TIMETABLE_RE = /\borar/i;
 const NOT_TIMETABLE_RE = /consulta|disponibil|s[aă]li\b|sali\b|grafic|tutori|decani|practic|procedur|structura anului/i;
 
+/**
+ * Percent-decodes a link for reading. A file name saved in Latin-2 ("burs%E3.pdf") is not valid
+ * UTF-8 and would make decodeURIComponent throw: only its plain characters are decoded then.
+ */
+export function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text.replace(/%[0-7][\da-f]/gi, decodeURIComponent);
+  }
+}
+
 export function classifyLink(link: PageLink, page: "timetable" | "exams"): DiscoveredSource | null {
   const format = detectFormat(link.url);
-  const filename = decodeURIComponent(new URL(link.url).pathname.split("/").pop() ?? "");
+  const filename = safeDecode(new URL(link.url).pathname.split("/").pop() ?? "");
   const haystack = `${link.label} ${link.context} ${filename}`;
-  if (NOT_TIMETABLE_RE.test(`${link.label} ${decodeURIComponent(link.url.split("/").pop() ?? "")}`)) return null;
+  if (NOT_TIMETABLE_RE.test(`${link.label} ${safeDecode(link.url.split("/").pop() ?? "")}`)) return null;
 
   let kind: SourceKind | null = null;
   if (page === "exams") kind = EXAM_RE.test(haystack) || format !== "link" ? "exams" : null;
@@ -104,7 +116,7 @@ export function classifyLink(link: PageLink, page: "timetable" | "exams"): Disco
 
   return {
     url: link.url,
-    label: link.label || decodeURIComponent(link.url.split("/").pop() ?? link.url),
+    label: link.label || safeDecode(link.url.split("/").pop() ?? link.url),
     context: link.context,
     kind,
     format,

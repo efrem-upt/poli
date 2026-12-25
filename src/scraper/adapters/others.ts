@@ -1,6 +1,6 @@
 import { norm, parseStudyYear, romanToInt, squash } from "../text";
 import * as cheerio from "cheerio";
-import { classifyLink, detectAcademicYear, detectSemester, extractLinks } from "../discover";
+import { classifyLink, detectAcademicYear, detectSemester, extractLinks, safeDecode } from "../discover";
 import type { FacultyAdapter, SpecRef } from "../types";
 import { genericNormalize } from "./generic";
 import { hasKindMarker, parseCellText } from "../cellText";
@@ -179,12 +179,22 @@ export const mptAdapter: FacultyAdapter = {
   },
 };
 
+/**
+ * "sapt 9-11 (proiect) Comunicare internă Palea": the weeks and the kind come first and the
+ * lecturer's surname ends the line. Put in the usual order, the course keeps its own name.
+ */
+function weeksFirst(text: string) {
+  return text.replace(/^([Ss][aă]pt\.?\s*\d{1,2}\s*[-–]\s*\d{1,2})\s*(\([^()]*\))\s*(.+?)\s+(\p{Lu}[\p{Ll}-]+)$/u, "$3 $2 $4 $1");
+}
+
 // A single FSC cell can print a different class, teacher, kind and audience each week.
 // Keep ordinary slashes in names and rooms. A later half can omit a repeated subject.
 function communicationActivities(text: string): string[] {
-  const parts = text.split(/\s*\/+\s*|\s+(?=s[aă]pt\.?\s*(?:imp|par)[\p{L}.]*\s+[^/()]+\(\s*[cslp]\b)/iu);
+  // "Posibil sapt 9-11 (proiect) … + sapt. 12-14 (Proiect) …": two projects, one after the other.
+  const parts = text.replace(/^\s*posibil\s+(?=s[aă]pt)/i, "")
+    .split(/\s*\/+\s*|\s*\+\s*(?=s[aă]pt)|\s+(?=s[aă]pt\.?\s*(?:imp|par)[\p{L}.]*\s+[^/()]+\(\s*[cslp]\b)/iu);
   const activities: string[] = [];
-  for (const part of parts.map(squash).filter(Boolean)) {
+  for (const part of parts.map(squash).filter(Boolean).map(weeksFirst)) {
     const previous = activities.at(-1);
     if (!previous) { activities.push(part); continue; }
     const last = parseCellText(previous);
@@ -207,13 +217,13 @@ export const fscAdapter: FacultyAdapter = {
   slug: "facultatea-de-stiinte-ale-comunicarii",
 
   classify(link, guess) {
-    if (guess.format !== "xlsx" || !/orar/i.test(decodeURIComponent(link.url))) return null;
+    if (guess.format !== "xlsx" || !/orar/i.test(safeDecode(link.url))) return null;
     return { ...guess, kind: "timetable" };
   },
 
   parseGrid(grid, source) {
     const parsed = parseTimetable(grid, { splitActivities: communicationActivities });
-    const code = /ORAR_([A-Z]+)_/i.exec(decodeURIComponent(source.url))?.[1] ?? null;
+    const code = /ORAR_([A-Z]+)_/i.exec(safeDecode(source.url))?.[1] ?? null;
     const master = code ? ["CRPMD", "CA", "CSASD", "TINT"].includes(code.toUpperCase()) : false;
     const spec: SpecRef = { name: code === "TI" ? "Traducere și interpretare (engleză și franceză/germană)" : squash(source.label),
       code, degree: master ? "master" : "bachelor", language: code === "TINT" ? "EN" : "RO",

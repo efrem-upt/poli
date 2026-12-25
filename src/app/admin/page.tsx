@@ -12,6 +12,7 @@ import { geminiConfigured } from "@/lib/assistant/gemini";
 import { claudeConfigured } from "@/lib/assistant/claude";
 import { googleConfigured } from "@/lib/google";
 import { formatDate } from "@/lib/time";
+import { shownRun } from "@/scraper/engine";
 import { setCourseOptionalAction, setCurrentSemesterAction, setUserRoleAction } from "./actions";
 
 const ROLES: Role[] = ["student", "professor", "admin"];
@@ -55,7 +56,7 @@ export default async function AdminPage({ searchParams }: PageProps<"/admin">) {
       (SELECT count(*) FROM sources o WHERE o.faculty_id = f.id AND o.status = 'unsupported') AS unreadable,
       (SELECT count(*) FROM sources o WHERE o.faculty_id = f.id AND o.status = 'failed') AS failed
     FROM faculties f ORDER BY f.name`);
-  const runs = db.select().from(scrapeRuns).orderBy(desc(scrapeRuns.id)).limit(10).all();
+  const runs = db.select().from(scrapeRuns).orderBy(desc(scrapeRuns.id)).limit(10).all().map(shownRun);
   const semesterRows = db.select().from(semesters).orderBy(asc(semesters.startDate)).all();
   const userRows = db.select().from(users).orderBy(asc(users.createdAt)).all();
 

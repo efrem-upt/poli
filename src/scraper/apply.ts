@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db";
 import {
   courses,
@@ -9,12 +9,15 @@ import {
   exams,
   faculties,
   groups,
+  sources,
   specializations,
   users,
+  type SourceKind,
 } from "@/db/schema";
+import { isDatedMeeting } from "@/lib/time";
 import type { Catalog } from "./catalog";
 import { acronym, slugify } from "./text";
-import type { NormalizedExam, NormalizedTimetable, SpecRef } from "./types";
+import type { NormalizedExam, NormalizedTimetable, SemesterRef, SpecRef } from "./types";
 
 /** Writes scraped data into the database. Everything here is synchronous SQLite. */
 
@@ -34,6 +37,117 @@ const sha = (s: string) => createHash("sha1").update(s).digest("hex");
 const relabelled = (a: string, b: string) =>
   !a || !b || [".", " ("].some((mark) => a.startsWith(b + mark) || b.startsWith(a + mark));
 
+/* A row's key covers its document, sheet, room, weeks and groups, so a correction to any of
+ * those reads as one class going and another arriving. What students attached to the first has
+ * to follow it to the second. */
+
+type Entry = typeof entries.$inferSelect;
+/** A published class and the groups that attend it. */
+type Published = Omit<Entry, "id" | "key"> & { groups: number[] };
+type Sitting = Pick<typeof exams.$inferSelect, "courseName" | "courseAbbr" | "year" | "date" | "startMin" | "audience" | "room">;
+
+/** Collects which new row each old one became, from the surest test to the loosest. */
+function pairing<A, B>(gone: A[], now: B[]) {
+  const pairs = new Map<A, B>();
+  const claimed = new Set<B>();
+  const take = (a: A, b: B) => { pairs.set(a, b); claimed.add(b); };
+  const open = () => gone.filter((a) => !pairs.has(a));
+  return {
+    pairs,
+    /** The best-scoring row, shared when there is no other: two rows can merge into one. */
+    best(score: (a: A, b: B) => number) {
+      for (const a of open()) {
+        let found: B | undefined, top = 0;
+        for (const b of now) {
+          const s = score(a, b);
+          if (s > top || (found && s === top && claimed.has(found) && !claimed.has(b))) [found, top] = [b, s];
+        }
+        if (found) take(a, found);
+      }
+    },
+    /** Rows that can only be each other. */
+    only(fits: (a: A, b: B) => boolean) {
+      for (const a of open()) {
+        const [b, more] = now.filter((x) => !claimed.has(x) && fits(a, x));
+        if (b && !more && open().filter((x) => fits(x, b)).length === 1) take(a, b);
+      }
+    },
+  };
+}
+
+/**
+ * For each class that is going away, the row that publishes it now, when that can be told: the
+ * same course and activity at the same hour, under another sheet or document, in a corrected
+ * room, for a changed list of groups or in other weeks. `sameGroup` also accepts a relabel.
+ */
+function classSuccessors<A extends Published, B extends Published>(gone: A[], now: B[], sameGroup: (a: number, b: number) => boolean) {
+  const shared = (a: Published, b: Published, same = (x: number, y: number) => x === y) =>
+    a.groups.filter((g) => b.groups.some((h) => same(g, h))).length;
+  const audience = (a: A, b: B) => a.groups.length === b.groups.length && shared(a, b) === a.groups.length;
+  const hour = (a: A, b: B) => a.courseId === b.courseId && a.kind === b.kind && a.day === b.day
+    && a.startMin === b.startMin && a.endMin === b.endMin;
+  const { pairs, best, only } = pairing(gone, now);
+  // Only the document or sheet is different.
+  best((a, b) => +(hour(a, b) && a.weeks === b.weeks && a.room === b.room && audience(a, b)));
+  // Another room.
+  only((a, b) => hour(a, b) && a.weeks === b.weeks && a.isSlotOption === b.isSlotOption && audience(a, b));
+  // Groups added, dropped or relabelled: the row that shares most of them.
+  best((a, b) => hour(a, b) && a.weeks === b.weeks && a.room === b.room && a.isSlotOption === b.isSlotOption
+    ? shared(a, b) * 1000 + shared(a, b, sameGroup) : 0);
+  // Other weeks. A dated meeting on another date is another meeting.
+  only((a, b) => hour(a, b) && a.room === b.room && a.isSlotOption === b.isSlotOption && audience(a, b)
+    && !isDatedMeeting(a.weeks) && !isDatedMeeting(b.weeks));
+  // The same printed cell, now read under another course name: a better importer, or a clipped
+  // name the file now explains. Its end or weeks may be read differently too.
+  only((a, b) => a.courseId !== b.courseId && a.semesterId === b.semesterId && a.rawText === b.rawText
+    && a.kind === b.kind && a.day === b.day && a.startMin === b.startMin && audience(a, b)
+    && !isDatedMeeting(a.weeks) && !isDatedMeeting(b.weeks));
+  return pairs;
+}
+
+/** The same for exams: the same sitting of a course, possibly in another room. */
+function examSuccessors<A extends Sitting, B extends Sitting>(gone: A[], now: B[]) {
+  const sitting = (a: A, b: B) => (a.courseAbbr ?? a.courseName) === (b.courseAbbr ?? b.courseName)
+    && a.year === b.year && a.date === b.date && a.startMin === b.startMin && a.audience === b.audience;
+  const { pairs, best, only } = pairing(gone, now);
+  best((a, b) => +(sitting(a, b) && a.room === b.room));
+  only(sitting);
+  return pairs;
+}
+
+/** Attendance marks follow a class or exam to the series key it has now. */
+function carryMarks(db: DB, from: string, to: string) {
+  db.run(sql`UPDATE OR IGNORE attendance SET series_key = ${to} WHERE series_key = ${from}`);
+  // What is left would count a session twice: it is already marked under the new key.
+  db.run(sql`DELETE FROM attendance WHERE series_key = ${from}`);
+}
+
+/** Google Calendar events, with their one-week moves ("<uid>-<date>"), answer to another uid. */
+function renameCalendarLinks(db: DB, from: string, to: string) {
+  db.run(sql`UPDATE OR IGNORE google_event_links SET uid = ${to} || substr(uid, ${from.length + 1})
+    WHERE uid = ${from} OR uid LIKE ${from + "-%"}`);
+}
+
+/** Moves what students attached to a class onto the row that publishes it now. */
+function carryClass(db: DB, from: Pick<Entry, "id" | "key">, to: Pick<Entry, "id" | "key">) {
+  if (from.id !== to.id) {
+    // Where a student has already changed the new row too, that change stands.
+    db.run(sql`UPDATE OR IGNORE user_overrides SET entry_id = ${to.id} WHERE entry_id = ${from.id}`);
+    db.run(sql`UPDATE OR IGNORE occurrence_overrides SET entry_id = ${to.id} WHERE entry_id = ${from.id}`);
+    db.run(sql`UPDATE user_courses SET slot_entry_id = ${to.id} WHERE slot_entry_id = ${from.id}`);
+    renameCalendarLinks(db, `entry-${from.id}`, `entry-${to.id}`);
+  }
+  carryMarks(db, `e:${from.key}`, `e:${to.key}`);
+}
+
+/** The same for an exam: its marks, the study blocks planned for it and its calendar event. */
+function carryExam(db: DB, from: { id: number; key: string }, to: { id: number; key: string }) {
+  if (from.id !== to.id) renameCalendarLinks(db, `exam-${from.id}`, `exam-${to.id}`);
+  carryMarks(db, `x:${from.key}`, `x:${to.key}`);
+  db.run(sql`UPDATE attendance SET course_key = ${`x:${to.key}`} WHERE course_key = ${`x:${from.key}`}`);
+  db.run(sql`UPDATE personal_events SET plan = ${`study:${to.key}`} WHERE plan = ${`study:${from.key}`}`);
+}
+
 export function applyCatalog(db: DB, catalog: Catalog) {
   let facultyCount = 0;
   let specCount = 0;
@@ -50,10 +164,13 @@ export function applyCatalog(db: DB, catalog: Catalog) {
         lat: f.lat,
         lng: f.lng,
       };
+      // A page that could not be read leaves its fields empty; what is stored stays. The acronym
+      // and timetable link are what the next step finds the faculty's documents by.
+      const read = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== null)) as Partial<typeof values>;
       const row = tx
         .insert(faculties)
         .values({ slug: f.slug, ...values })
-        .onConflictDoUpdate({ target: faculties.slug, set: values })
+        .onConflictDoUpdate({ target: faculties.slug, set: read })
         .returning({ id: faculties.id })
         .get();
       facultyCount++;
@@ -189,11 +306,36 @@ export class Importer {
     return row.id;
   }
 
-  /** Replaces everything previously imported from one source with `tables`. */
-  importTimetable(sourceId: number, tables: NormalizedTimetable[]) {
-    const stats = { entries: 0, courses: 0, groups: 0 };
+  private published(where: SQL) {
+    const attending = new Map<number, number[]>();
+    for (const { entryId, groupId } of this.db.select({ entryId: entryGroups.entryId, groupId: entryGroups.groupId })
+      .from(entryGroups).innerJoin(entries, eq(entries.id, entryGroups.entryId)).where(where).all()) {
+      const ids = attending.get(entryId) ?? [];
+      ids.push(groupId);
+      attending.set(entryId, ids);
+    }
+    return this.db.select().from(entries).where(where).all().map((e) => ({ ...e, groups: attending.get(e.id) ?? [] }));
+  }
+
+  /** Whether two group ids are one group of a cohort, possibly under another label. */
+  private sameGroups() {
+    const rows = new Map(this.db.select().from(groups).all().map((g) => [g.id, g]));
+    return (a: number, b: number) => {
+      const x = rows.get(a)!, y = rows.get(b)!;
+      return a === b || (x.specializationId === y.specializationId && x.year === y.year && x.series === y.series
+        && relabelled(x.name, y.name));
+    };
+  }
+
+  /**
+   * Replaces everything previously imported from one source with `tables`. With `partial`, a
+   * sheet or page of the source could not be read, so a class none of whose groups appears in
+   * `tables` is kept (and counted in `kept`).
+   */
+  importTimetable(sourceId: number, tables: NormalizedTimetable[], partial = false) {
+    const stats = { entries: 0, courses: 0, groups: 0, kept: 0 };
     this.db.transaction(() => {
-      const keep = new Set<string>();
+      const incoming = new Map<string, Published>();
       const seenCourses = new Set<number>();
       const seenGroups = new Set<number>();
 
@@ -242,9 +384,8 @@ export class Importer {
           const key = sha(
             [sourceId, e.sheet, e.day, e.startMin, e.endMin, e.kind, slugify(e.courseName), ids.join(","), e.room ?? "", e.weeks].join("|"),
           );
-          if (keep.has(key)) continue;
-          keep.add(key);
-          const values = {
+          if (incoming.has(key)) continue;
+          incoming.set(key, {
             semesterId: this.semesterId,
             sourceId,
             courseId: course.id,
@@ -258,24 +399,52 @@ export class Importer {
             rawText: e.rawText,
             isSlotOption: e.isSlotOption,
             publishedOptional: e.publishedOptional ?? false,
-          };
-          const row = this.db
-            .insert(entries)
-            .values({ key, ...values })
-            .onConflictDoUpdate({ target: entries.key, set: values })
-            .returning({ id: entries.id })
-            .get();
-          this.db.delete(entryGroups).where(eq(entryGroups.entryId, row.id)).run();
-          this.db.insert(entryGroups).values(ids.map((groupId) => ({ entryId: row.id, groupId }))).run();
-          stats.entries++;
+            groups: ids,
+          });
         }
       }
 
+      const held = this.published(eq(entries.sourceId, sourceId));
+      const known = new Set(held.map((e) => e.key));
+      const gone = held.filter((e) => !incoming.has(e.key));
+      const fresh = [...incoming].filter(([key]) => !known.has(key)).map(([key, row]) => ({ key, ...row }));
+      const successors = classSuccessors(gone, fresh, this.sameGroups());
+      // A corrected row keeps its id, and with it everything students attached to the class.
+      const renamed = new Set<string>();
+      for (const [old, next] of successors) {
+        if (renamed.has(next.key)) continue;
+        renamed.add(next.key);
+        carryClass(this.db, old, { id: old.id, key: next.key });
+        this.db.update(entries).set({ key: next.key }).where(eq(entries.id, old.id)).run();
+      }
+
+      const written = new Map<string, number>();
+      for (const [key, { groups: attending, ...values }] of incoming) {
+        const row = this.db
+          .insert(entries)
+          .values({ key, ...values })
+          .onConflictDoUpdate({ target: entries.key, set: values })
+          .returning({ id: entries.id })
+          .get();
+        written.set(key, row.id);
+        this.db.delete(entryGroups).where(eq(entryGroups.entryId, row.id)).run();
+        this.db.insert(entryGroups).values(attending.map((groupId) => ({ entryId: row.id, groupId }))).run();
+        stats.entries++;
+      }
+
       // Entries this source no longer contains.
-      const stale = keep.size
-        ? and(eq(entries.sourceId, sourceId), notInArray(entries.key, [...keep]))
-        : eq(entries.sourceId, sourceId);
-      this.db.delete(entries).where(stale).run();
+      for (const old of gone) {
+        const next = successors.get(old);
+        const id = next && written.get(next.key)!;
+        if (id === old.id) continue;
+        // Two rows merged into one: the second one's students move onto it too.
+        if (next) carryClass(this.db, old, { id: id!, key: next.key });
+        else if (partial && !old.groups.some((g) => seenGroups.has(g))) {
+          stats.kept++;
+          continue;
+        }
+        this.db.delete(entries).where(eq(entries.id, old.id)).run();
+      }
       stats.courses = seenCourses.size;
       stats.groups = seenGroups.size;
     });
@@ -290,13 +459,26 @@ export class Importer {
         .from(courses)
         .where(eq(courses.facultyId, this.facultyId))
         .all();
+      const examKey = (e: NormalizedExam) => sha([sourceId, e.date, e.startMin, e.room ?? "", e.rawText].join("|"));
+      // A booking with a corrected room keeps its id and what students attached to it.
+      const held = this.db.select().from(exams).where(eq(exams.sourceId, sourceId)).all();
+      const incoming = new Map(list.map((e) => [examKey(e), e]));
+      const heldKeys = new Set(held.map((x) => x.key));
+      const fresh = [...incoming].filter(([key]) => !heldKeys.has(key)).map(([key, e]) => ({ ...e, key }));
+      const renamed = new Set<string>();
+      for (const [old, next] of examSuccessors(held.filter((x) => !incoming.has(x.key)), fresh)) {
+        if (renamed.has(next.key)) continue;
+        renamed.add(next.key);
+        carryExam(this.db, old, { id: old.id, key: next.key });
+        this.db.update(exams).set({ key: next.key }).where(eq(exams.id, old.id)).run();
+      }
       const keep: string[] = [];
       for (const e of list) {
         const abbr = e.courseName === e.courseAbbr ? e.courseAbbr.toLowerCase() : null;
         const full =
           known.find((c) => abbr && c.abbreviation?.toLowerCase() === abbr && c.year === e.year) ??
           known.find((c) => abbr && c.abbreviation?.toLowerCase() === abbr);
-        const key = sha([sourceId, e.date, e.startMin, e.room ?? "", e.rawText].join("|"));
+        const key = examKey(e);
         if (keep.includes(key)) continue;
         keep.push(key);
         const values = {
@@ -336,6 +518,63 @@ export class Importer {
       this.db.delete(exams).where(stale).run();
     });
     return imported;
+  }
+
+  /**
+   * Removes a term's publications that the faculty page no longer links, after moving what
+   * students attached to them onto the `imported` documents that replace them. While a linked
+   * document cannot be imported (`complete` false), a class or exam goes only if an imported
+   * one publishes it again: the same course (and activity) for every one of its audiences.
+   */
+  retire(kind: SourceKind, term: SemesterRef, linked: string[], imported: number[], complete: boolean) {
+    this.db.transaction(() => {
+      const gone = this.db.select({ id: sources.id }).from(sources).where(and(
+        eq(sources.facultyId, this.facultyId), eq(sources.kind, kind),
+        eq(sources.academicYear, term.academicYear), eq(sources.semester, term.number),
+        notInArray(sources.url, linked),
+      )).all().map((s) => s.id);
+      if (!gone.length) return;
+
+      const same = this.sameGroups();
+      const classes = this.published(inArray(entries.sourceId, gone));
+      const replacements = imported.length ? this.published(inArray(entries.sourceId, imported)) : [];
+      const successors = classSuccessors(classes, replacements, same);
+      for (const old of classes) {
+        const again = old.groups.length > 0 && old.groups.every((g) => replacements.some((n) =>
+          n.courseId === old.courseId && n.kind === old.kind && n.groups.some((h) => same(g, h))));
+        if (!complete && !again) continue;
+        const next = successors.get(old);
+        if (next) carryClass(this.db, old, next);
+        this.db.delete(entries).where(eq(entries.id, old.id)).run();
+      }
+
+      const sittings = (ids: number[]) => {
+        const rows = ids.length ? this.db.select().from(exams).where(inArray(exams.sourceId, ids)).all() : [];
+        const specs = rows.length
+          ? this.db.select().from(examSpecializations).where(inArray(examSpecializations.examId, rows.map((x) => x.id))).all()
+          : [];
+        return rows.map((x) => ({ ...x, specs: specs.filter((s) => s.examId === x.id).map((s) => s.specializationId) }));
+      };
+      const oldExams = sittings(gone);
+      const newExams = sittings(imported);
+      const moved = examSuccessors(oldExams, newExams);
+      for (const old of oldExams) {
+        const ofCourse = newExams.filter((n) => (n.courseAbbr ?? n.courseName) === (old.courseAbbr ?? old.courseName) && n.year === old.year);
+        const again = ofCourse.length > 0 && old.specs.every((s) => ofCourse.some((n) => n.specs.includes(s)));
+        if (!complete && !again) continue;
+        const next = moved.get(old);
+        if (next) carryExam(this.db, old, next);
+        this.db.delete(exams).where(eq(exams.id, old.id)).run();
+      }
+
+      // While incomplete, a document stays listed until nothing it published is left.
+      const left = new Set([
+        ...this.db.select({ id: entries.sourceId }).from(entries).where(inArray(entries.sourceId, gone)).all(),
+        ...this.db.select({ id: exams.sourceId }).from(exams).where(inArray(exams.sourceId, gone)).all(),
+      ].map((r) => r.id));
+      const had = new Set([...classes, ...oldExams].map((r) => r.sourceId));
+      this.db.delete(sources).where(inArray(sources.id, gone.filter((id) => complete || (had.has(id) && !left.has(id))))).run();
+    });
   }
 
   /** Removes courses and groups nothing refers to any more. */

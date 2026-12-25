@@ -582,7 +582,8 @@ function resolveCourseNames(t: ParsedTimetable) {
       }
       return false;
     });
-    return candidates.length === 1 ? candidates[0] : null;
+    // "Fizica" on the lab and "Fizică" on the seminar are one course, not two candidates.
+    return new Set(candidates.map(key)).size === 1 ? candidates[0] : null;
   };
 
   for (const e of t.entries) {

@@ -1,9 +1,13 @@
-import { extractWeeks, hasKindMarker, hourLoads, isFacultative, parseCellText } from "./cellText";
-import { activityTime, norm, parseDayWord, parseTimeRange, squash, type TimeRange } from "./text";
+import { extractWeeks, hasKindMarker, hourLoads, isFacultative, parseCellText, type ParsedText } from "./cellText";
+import { activityTime, narrowTime, norm, parseDayWord, parseTimeRange, squash, type TimeRange } from "./text";
 import type { NormalizedGroup, NormalizedTimetable } from "./types";
 
-/** Printed coordinates, measured from the top left of a page or worksheet. */
-export type Box = [left: number, top: number, right: number, bottom: number, text: string];
+/**
+ * Printed coordinates, measured from the top left of a page or worksheet. A PDF cell crossed
+ * by a diagonal also has `sides`: the text [upper left, lower right, outside the diagonal] when
+ * there is text on both sides of it, else [].
+ */
+export type Box = [left: number, top: number, right: number, bottom: number, text: string, sides?: string[]];
 export interface PrintedColumn {
   left: number;
   right: number;
@@ -42,6 +46,9 @@ function electricalWeeks(text: string) {
 /** A class held in another faculty's building names it first: "Facultatea de Chimie, sala A2, …". */
 const elsewhere = /^(?:Facultatea\s+de\s+)?(Chimie|Mecanic[aă]|Hidrotehnic[aă])\s*,\s*sal[aă]\s+([A-Z]{0,3}\s?\d{1,4}[a-z]?)\s*[,;]\s*(?=\S)/iu;
 
+/** A kind in front of the course, up to where its weeks, room or lecturer begin. */
+const kindFirst = /^(\(\s*[CSLP]\s*\))\s*(.+?)(?=\s*(?:$|[,;]|s[aă]pt|s\.\s?(?:imp|par)|s\s*:|[A-Z]\s?\d{3}|(?:asist|prof|conf|lect|drd)\s*\.|[sșş](?:ef\s+lucr|\s*\.\s*l)\.))/iu;
+
 /** IEE prints the room first and the kind after the lecturer's name. */
 export function electricalCell(input: string) {
   let raw = electricalWeeks(squash(input)).replace(/^sg\.\s*\d+\s*\/\s*\d+\s*[,;]\s*/i, "")
@@ -52,7 +59,8 @@ export function electricalCell(input: string) {
   const away = elsewhere.exec(raw);
   if (away) raw = raw.slice(away[0].length);
   const room = /^(?:sal[aă]\s*((?:[A-Z]+\s*)?\d{2,4}[a-z]?)|([A-Z]\s?\d{2,4}[a-z]?|SPM\s*\d+))[\s,;]+(?=\S)/iu.exec(raw);
-  const rest = room ? raw.slice(room[0].length) : raw;
+  // "A 216 (S) Fizică săpt. impare": the kind written before the course.
+  const rest = (room ? raw.slice(room[0].length) : raw).replace(kindFirst, "$2 $1");
   const title = staffTitle.exec(rest);
   const type = /\(\s*(C|S|L|P|curs|seminar|lab|laborator|proiect)\b[^)]*\)/i.exec(rest);
   const end = Math.min(title?.index ?? rest.length, type?.index ?? rest.length);
@@ -67,6 +75,8 @@ export function electricalCell(input: string) {
 /** IEE also names the kind in a word with no brackets or commas: "MNCE pr.S.I C423", "IA pr D010". */
 const electricalKind = (text: string) => hasKindMarker(text) || /(?<![\p{L}\d])(?:lab|sem|pr|curs)(?![\p{L}\d])/iu.test(text);
 const electricalRoom = /(?<![\p{L}\d])[A-Z]\s?\d{3}[a-z]?(?![\p{L}\d])/u;
+/** Where a second room starts a class of its own: "… C 002 Lb.Franceză (S) Mihaela POPESCU". */
+const secondClass = /(?<=\S)\s+(?=[A-Z]\s?\d{3}[a-z]?[\s,;]+(?:\p{L}[\p{L}.\s-]*)?\([CSLP]\))/u;
 
 /**
  * The activities of one cell. Two that take turns are written one under the other or on one
@@ -95,7 +105,11 @@ export function electricalActivities(text: string): string[] {
       parts[parts.length - 1] += "\n" + line;
     } else parts.push(line);
   }
-  return parts;
+  // Two seminars side by side in time, "A 216 Lb.Engleză (S) …" and "C 002 Lb.Franceză (S) …".
+  return parts.flatMap((part) => {
+    const classes = part.split(secondClass);
+    return classes.every(hasKindMarker) ? classes : [part];
+  });
 }
 
 /** Civil Engineering puts the room and lecturer on a second line below the title. */
@@ -104,16 +118,45 @@ export function electricalActivities(text: string): string[] {
 const civilRoom = /^(?:[Ss]al[aă]\s+)?(LG\s*\d+|[A-Z]{1,3}\s?-?\d+[a-z]?|(?:L[NSIVE]|MP)(?:\s*\(Ca\d\))?|PN|NM|V[Vv]|Rectorat|\d+)(?![\p{L}\d])\s*(.*)$/u;
 export function civilDetail(text: string) { return civilRoom.test(squash(text)); }
 
+/** A laboratory named where the others have a room code: "Lab Mate.", "Lab.CHIMIE ET.1". */
+const labName = String.raw`Lab(?:\.|\s)\s*[\p{L}.]*\p{L}\.?(?:\s*ET\.\s*\d)?`;
+const labAfterTitle = new RegExp(String.raw`\s+(${labName})$`, "u");
+const labAlone = new RegExp(`^${labName}$`, "u");
+
+/**
+ * A cell crossed by a diagonal is held every other week. With a class written on each side of
+ * the line the two take turns, and the sheet does not say which of them comes first.
+ */
+export function civilDiagonal(text: string, sides: string[]): string[] {
+  const [upper, lower, rest] = sides;
+  const roomAlone = (side: string) => labAlone.test(side) || civilRoom.exec(side)?.[2] === "";
+  // One class written across the line, or a class on one side of it and its room on the other.
+  if (!upper || !lower || roomAlone(upper) || roomAlone(lower)) return [text];
+  return [...new Set([upper, lower])].map((half) => (rest ? `${half}\n${rest}` : half));
+}
+
+/** "Limba engleză … A309 / Limba Franceză … A310": two classes, each with its teacher and room. */
+export function civilActivities(text: string): string[] {
+  const halves = text.split(/\s*\/\s*(?=(?:Limba|Lb\.))/);
+  return halves.every((half) => /^\s*(?:Limba|Lb\.)/.test(half)) ? halves : [text];
+}
+
 /** A lecture is titled in capitals, with its lecturer after it: "GEOMETRIE DESCRIPTIVĂ C.Voicu". */
 const civilLecture = /^([^\p{Ll}]*\p{Lu}{4}[^\p{Ll}]*?)\s+((?:\p{Lu}\.\s?)*\p{Lu}\p{Ll}[\p{L}. -]*)$/u;
 
-export function civilCell(raw: string) {
+export function civilCell(raw: string): ParsedText & { time?: TimeRange } {
   const lines = raw.trim().split(/\n+/).map(squash);
   // "Sală" alone is the caption of the room box drawn at the end of a lecture's row.
   while (lines.length > 1 && /^sal[aă]$/i.test(lines.at(-1)!)) lines.pop();
   const last = lines.at(-1) ?? "";
   const detail = lines.length > 1 ? civilRoom.exec(last) : null;
-  const parsed = parseCellText((detail ? lines.slice(0, -1) : lines).join(" "));
+  const title = (detail ? lines.slice(0, -1) : lines).join(" ");
+  const parsed = parseCellText(title);
+  const lab = labAfterTitle.exec(title);
+  if (lab) {
+    const { name, abbr, teacher } = parseCellText(title.slice(0, lab.index));
+    Object.assign(parsed, { name, abbr, teacher, room: lab[1] });
+  }
   if (detail) {
     parsed.room = detail[1];
     // "NM (săpt. 5-11) Conf.dr.ing Ș.V. NICOARĂ": the weeks may be written between the room and the lecturer.
@@ -140,7 +183,11 @@ export function civilCell(raw: string) {
     parsed.teacher = lecture[2].trim();
   }
   takeHall();
-  return parsed;
+  // "Rezistenţa Materialelor 8-11": when the class is held, not part of its name.
+  const hours = /\s+(\d{1,2}\s*[-–]\s*\d{1,2})$/.exec(parsed.name);
+  const time = hours && parseTimeRange(hours[1]);
+  if (!time || time.startMin < 7 * 60 || time.endMin > 22 * 60) return parsed;
+  return { ...parsed, name: parsed.name.slice(0, hours.index).trim(), time };
 }
 
 function dayOf(text: string) {
@@ -155,9 +202,11 @@ export function readPrintedTable(
   cells: Box[], sheet: string,
   columnsFor: (header: Box[], clockRight: number) => PrintedColumn[],
   documentWeeks = "all",
-  parse = parseCellText,
+  parse: (text: string) => ParsedText & { time?: TimeRange } = parseCellText,
   options: {
     splitSharedHours?: boolean; splitActivities?: (text: string) => string[]; isDetail?: (text: string) => boolean;
+    /** The activities of a cell crossed by a diagonal, all held every other week. */
+    diagonal?: (text: string, sides: string[]) => string[];
     /** Whether an activity of a shared cell is for this group: "Fizica (L) sapt. pare (gr 1.1)". */
     isFor?: (activity: string, group: NormalizedGroup) => boolean;
   } = {},
@@ -213,6 +262,12 @@ export function readPrintedTable(
   /** Where the first box of a class ended, before the lines below were joined to it. */
   const heads = new Map<Box, number>();
   const detailCell = (text: string) => roomOnly.test(text) || !!options.isDetail?.(text);
+  /** Joins a line boxed on its own to its class. In a split cell it belongs to both halves. */
+  const append = (block: Box, text: string) => {
+    block[4] += "\n" + text;
+    const [upper, lower, rest] = block[5] ?? [];
+    if (upper) block[5] = [upper, lower, rest ? `${rest}\n${text}` : text];
+  };
   for (const b of cells.filter((b) => b[1] >= first && indexed.some((c) => c.left < b[2] && c.right > b[0]))
     .sort((a, b) => a[1] - b[1])) {
     const key = b[0] + "|" + b[2];
@@ -233,7 +288,7 @@ export function readPrintedTable(
       && dayAt((above[1] + above[3]) / 2) === dayAt((b[1] + b[3]) / 2)
       && !parseTimeRange(above[4]) && !dayOf(above[4]) && !detailCell(squash(above[4]))) {
       if (!heads.has(above)) heads.set(above, above[3]);
-      above[4] += "\n" + b[4];
+      append(above, b[4]);
       above[3] = b[3];
     } else {
       const copy: Box = [...b];
@@ -248,7 +303,7 @@ export function readPrintedTable(
     const right = blocks.find((r) => r !== b && Math.abs(r[0] - b[2]) < 0.05 && Math.abs(r[1] - b[1]) < 0.05 && Math.abs(r[3] - b[3]) < 0.05);
     if (right && hasKindMarker(b[4]) && !hasKindMarker(right[4]) && whole.has(squash(b[4] + " " + right[4]))) {
       b[2] = right[2];
-      b[4] += "\n" + right[4];
+      append(b, right[4]);
       blocks.splice(blocks.indexOf(right), 1);
     }
   }
@@ -333,11 +388,12 @@ export function readPrintedTable(
       rules.add(c.weeks ?? "all");
       audience.set(c.id, rules);
     }
-    for (const activity of options.splitActivities?.(b[4]) ?? [b[4]]) {
+    const turns = b[5] && options.diagonal?.(b[4], b[5]);
+    for (const activity of turns ?? options.splitActivities?.(b[4]) ?? [b[4]]) {
       const parsed = parse(activity);
       const subgroups = options.splitActivities ? [...activity.matchAll(/\bsg\.\s*(\d+\s*\/\s*\d+)/gi)]
         .map((m) => m[1].replaceAll(" ", "")) : [];
-      const time = activityTime(activity, slot);
+      const time = parsed.time ? narrowTime(slot, parsed.time) : activityTime(activity, slot);
       // "(s:1-8 2h, s:9-12 3h)": a lecture whose length changes is one entry per length.
       const loads = hourLoads(activity);
       for (const load of loads.length ? loads : [null]) {
@@ -346,7 +402,10 @@ export function readPrintedTable(
           if (subgroups.length && !subgroups.includes(result.groups[id].name)) continue;
           if (options.isFor && !options.isFor(activity, result.groups[id])) continue;
           const parity = rules.size === 1 ? [...rules][0] : "all";
-          const weeks = [...new Set([documentWeeks, load?.weeks ?? parsed.weeks, parity, headed].filter((w) => w !== "all"))].join("&") || "all";
+          const held = [documentWeeks, load?.weeks ?? parsed.weeks, parity, headed];
+          // A diagonal says every other week, unless something already says which of the two.
+          if (turns && !held.some((w) => /odd|even/.test(w))) held.push("alt");
+          const weeks = [...new Set(held.filter((w) => w !== "all"))].join("&") || "all";
           const ids = byRule.get(weeks) ?? [];
           ids.push(id);
           byRule.set(weeks, ids);

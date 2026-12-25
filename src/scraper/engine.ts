@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, notInArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { getDb, type DB } from "@/db";
-import { entries, exams, faculties, scrapeRuns, semesters, sources, timetablePdfs } from "@/db/schema";
+import { faculties, scrapeRuns, semesters, sources, timetablePdfs } from "@/db/schema";
+import { TIME_ZONE } from "@/lib/time";
 import { adapterFor } from "./adapters";
 import { genericNormalize } from "./adapters/generic";
 import { distanceSource, distanceTimetable, loadDistanceCalendar } from "./distance";
@@ -51,6 +52,20 @@ export interface ScrapeStats {
   warnings: number;
 }
 
+/** After this long the API takes a "running" run for dead and accepts another. */
+const STALE_MS = 20 * 60_000;
+/** Runs this process is executing: however long one takes, nothing has cut it off. */
+const live = ((globalThis as { __uptRuns?: Set<number> }).__uptRuns ??= new Set<number>());
+
+/**
+ * A run as the admin page should show it. One cut off by a restart or crash never records its
+ * end and would read "in progress" for good.
+ */
+export function shownRun<R extends { id: number; status: string; startedAt: string; log: string }>(run: R): R {
+  if (run.status !== "running" || live.has(run.id) || Date.now() - Date.parse(run.startedAt) < STALE_MS) return run;
+  return { ...run, status: "failed", log: `${run.log}\n✖ The run was interrupted before it finished.` };
+}
+
 class RunLog {
   private lines: string[] = [];
   constructor(
@@ -59,7 +74,8 @@ class RunLog {
     private readonly echo: boolean,
   ) {}
   add(line: string) {
-    const stamped = `[${new Date().toISOString().slice(11, 19)}] ${line}`;
+    // The same clock as the run's start time above the log.
+    const stamped = `[${new Date().toLocaleTimeString("en-GB", { timeZone: TIME_ZONE })}] ${line}`;
     this.lines.push(stamped);
     if (this.echo) console.log(stamped);
     // Persist as we go so the admin page can show progress while a run is active.
@@ -166,6 +182,7 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
     .returning({ id: scrapeRuns.id })
     .get();
   const log = new RunLog(db, run.id, echo);
+  live.add(run.id);
   const stats: ScrapeStats = {
     faculties: 0,
     specializations: 0,
@@ -229,7 +246,9 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
           found = found.filter((source) => source.kind === kind);
           // A separate Campus Virtual feed cannot confirm that a faculty withdrew its
           // regular timetables. Retire those only after finding faculty publications.
-          let complete = pageRead && found.length > 0;
+          const listed = pageRead && found.length > 0;
+          let complete = listed;
+          const importedSources: number[] = [];
           if (pageRead && !found.length && page === "timetable") {
             failed = true;
             warn(`${name}: no published timetable found on the faculty page for the selected semester.`);
@@ -288,6 +307,10 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
                 distanceCalendar ??= loadDistanceCalendar(semester.startDate, semester.examEnd ?? semester.endDate);
                 const result = distanceTimetable(await distanceCalendar, name, semester);
                 const issues = kind === "exams" ? result.examWarnings : [];
+                // An unpublished month or renamed course codes look the same as a withdrawal.
+                if (row?.itemCount && !(kind === "exams" ? result.exams : result.table.entries).length) {
+                  throw new Error(`The Campus Virtual calendar listed no dated ${kind === "exams" ? "assessments" : "activities"} for this programme.`);
+                }
                 const count = kind === "exams"
                   ? (row ? importer.importExams(row.id, source.label, result.exams) : result.exams.length)
                   : (row ? importer.importTimetable(row.id, [result.table]).entries : result.table.entries.length);
@@ -297,6 +320,7 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
                 if (issues.length) failed = true;
                 const message = `${count} dated ${kind === "exams" ? "assessments" : "activities"}. ${issues.join(" ")}`.trim();
                 finish(issues.length ? "partial" : "imported", message, count, result.hash);
+                if (row) importedSources.push(row.id);
                 stats.sourcesImported++;
                 log.add(`${name}: "${source.label}" → ${message}`);
                 continue;
@@ -304,10 +328,13 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
               if (kind === "exams") {
                 const { grids, hash } = await loadGrids(source);
                 const list = adapter.parseExams!(grids, source);
+                // A changed layout reads as an empty list, which would replace every exam held.
+                if (!list.length) throw new Error("No exam bookings recognised in this document.");
                 const n = row ? importer.importExams(row.id, source.label, list) : list.length;
                 stats.exams += n;
                 stats.sourcesImported++;
                 finish("imported", `${n} exam booking(s).`, n, hash);
+                if (row) importedSources.push(row.id);
                 log.add(`${name}: "${source.label}" → ${n} exam(s).`);
                 continue;
               }
@@ -339,6 +366,8 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
                 const workbook = await loadGrids(source);
                 hash = workbook.hash;
                 for (const grid of workbook.grids) {
+                  // A blank tab publishes nothing, so there is nothing in it to miss.
+                  if (!grid.cells.length && !grid.pictures) continue;
                   const table = adapter.parseGrid ? adapter.parseGrid(grid, source)
                     : adapter.normalize ? adapter.normalize(parseTimetable(grid), source, grid)
                       : genericNormalize(parseTimetable(grid), source);
@@ -362,7 +391,10 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
                 // An explicitly dated replacement withdraws its old classes. Keep
                 // the original document available and report the faculty's dates.
                 if (excludedPages && !unreadable) {
-                  if (row) importer.importTimetable(row.id, []);
+                  if (row) {
+                    importer.importTimetable(row.id, []);
+                    importedSources.push(row.id);
+                  }
                   stats.sourcesImported++;
                   finish("partial", issues.join(" "), 0, hash);
                   continue;
@@ -374,15 +406,18 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
                 warn(`${name}: "${source.label}" — no timetable grid recognised.`);
                 continue;
               }
-              const result = row ? importer.importTimetable(row.id, tables) : { entries: total, courses: 0, groups: 0 };
+              const result = row ? importer.importTimetable(row.id, tables, unreadable) : { entries: total, courses: 0, groups: 0, kept: 0 };
               stats.entries += result.entries;
               stats.sourcesImported++;
+              const kept = result.kept ? `Earlier activities kept for groups that could not be read: ${result.kept}.` : "";
+              if (kept) warn(`${name}: "${source.label}": ${kept}`);
               finish(
                 issues.length ? "partial" : "imported",
-                `${tables.length} table(s), ${result.entries} activities${skipped ? `, ${skipped} sheet(s) skipped` : ""}. ${issues.join(" ")}`.trim(),
-                result.entries,
+                `${tables.length} table(s), ${result.entries} activities${skipped ? `, ${skipped} sheet(s) skipped` : ""}. ${issues.join(" ")} ${kept}`.trim(),
+                result.entries + result.kept,
                 hash,
               );
+              if (row) importedSources.push(row.id);
               log.add(`${name}: "${source.label}" → ${tables.length} sheet(s), ${result.entries} activities.`);
             } catch (err) {
               failed = true;
@@ -395,17 +430,8 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
             }
           }
           // Only retire replaced publications after their replacements have imported.
-          if (complete && !options.dryRun) {
-            const gone = db.select({ id: sources.id }).from(sources).where(and(
-              eq(sources.facultyId, faculty.id), eq(sources.kind, kind),
-              eq(sources.academicYear, semester.academicYear), eq(sources.semester, semester.number),
-              notInArray(sources.url, found.map((s) => s.url)),
-            )).all().map((s) => s.id);
-            if (gone.length) db.transaction((tx) => {
-              tx.delete(entries).where(inArray(entries.sourceId, gone)).run();
-              tx.delete(exams).where(inArray(exams.sourceId, gone)).run();
-              tx.delete(sources).where(inArray(sources.id, gone)).run();
-            });
+          if (listed && !options.dryRun) {
+            new Importer(db, faculty.id, semester.id).retire(kind, semester, found.map((s) => s.url), importedSources, complete);
           }
         }
         if (!options.dryRun) new Importer(db, faculty.id, semester.id).prune();
@@ -415,6 +441,8 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
     failed = true;
     log.add(`✖ ${(err as Error).message}`);
   }
+
+  live.delete(run.id);
 
   // After a failure too: what did get imported may have moved meetings.
   reanchor?.();

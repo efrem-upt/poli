@@ -46,7 +46,8 @@ export function ScrapePanel({ faculties, initialRuns }: { faculties: Array<{ id:
       const res = await fetch(`/api/admin/scrape?run=${id}`, { cache: "no-store" });
       if (!res.ok) return null;
       const { run } = (await res.json()) as { run: Run };
-      setActive(run);
+      // Another run's log may be on screen: update it only when it is this one.
+      setActive((viewed) => (viewed?.id === run.id ? run : viewed));
       setRuns((list) => [run, ...list.filter((r) => r.id !== run.id)].sort((a, b) => b.id - a.id));
       if (run.status !== "running") router.refresh();
       return run;
@@ -54,13 +55,14 @@ export function ScrapePanel({ faculties, initialRuns }: { faculties: Array<{ id:
     [router],
   );
 
-  const running = active?.status === "running";
-  const activeId = active?.id;
+  // Follow the run in progress whichever log is being read.
+  const liveId = runs.find((r) => r.status === "running")?.id;
+  const running = liveId !== undefined;
   useEffect(() => {
-    if (!running || !activeId) return;
-    const timer = setInterval(() => void poll(activeId), 1500);
+    if (!liveId) return;
+    const timer = setInterval(() => void poll(liveId), 1500);
     return () => clearInterval(timer);
-  }, [running, activeId, poll]);
+  }, [liveId, poll]);
 
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
@@ -78,7 +80,8 @@ export function ScrapePanel({ faculties, initialRuns }: { faculties: Array<{ id:
       const data = await res.json();
       if (!res.ok && !data.runId) throw new Error(data.error ?? t.couldNotStart);
       if (!res.ok) setError(data.error);
-      if (data.runId) await poll(data.runId);
+      const run = data.runId ? await poll(data.runId) : null;
+      if (run) setActive(run);
     } catch (err) {
       setError((err as Error).message);
     } finally {

@@ -17,6 +17,7 @@ const C: SpecRef = { name: "Calculatoare", code: "C", degree: "bachelor", langua
 const TI: SpecRef = { name: "Tehnologia informației", code: "TI", degree: "bachelor", language: "RO" };
 const AIASI: SpecRef = { name: "Automatică, informatică aplicată și sisteme inteligente", code: "AIASI", degree: "bachelor", language: "RO" };
 const AIA: SpecRef = { name: "Automatică și informatică aplicată", code: "AIA", degree: "bachelor", language: "RO" };
+const INFO: SpecRef = { name: "Informatică", code: "INFO", degree: "bachelor", language: "RO" };
 
 const MASTERS: Record<string, string> = {
   CCIT: "Cloud Computing and Internet of Things",
@@ -43,11 +44,13 @@ function master(code: string): SpecRef {
 function audienceSpecs(audience: string): SpecRef[] {
   const specs: SpecRef[] = [];
   for (const raw of audience.split("+")) {
-    const token = norm(raw).replace(/ /g, "");
+    // "TI an 3" books the same audience as "TI 3".
+    const token = norm(raw).replace(/\ban(?:ul)?\b/g, "").replace(/ /g, "");
     if (token === "cro" || token === "c") specs.push(C, CTI);
     else if (token === "ti") specs.push(TI, CTI);
     else if (token === "ceng" || token === "cen") specs.push(C_EN);
     else if (token === "aia" || token === "aiasi") specs.push(AIA, AIASI);
+    else if (token === "info") specs.push(INFO);
     else if (token.startsWith("m") && raw.includes("-")) specs.push(master(raw.split("-").slice(1).join("-").trim()));
   }
   return [...new Set(specs)];

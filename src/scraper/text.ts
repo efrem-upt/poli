@@ -65,12 +65,15 @@ export interface TimeRange {
   endMin: number;
 }
 
+/** A stated interval can narrow the surrounding timetable row, never widen it. */
+export function narrowTime(slot: TimeRange, time: TimeRange | null): TimeRange {
+  return time && time.startMin >= slot.startMin && time.endMin <= slot.endMin ? time : slot;
+}
+
 /** An explicit clock interval in the activity can narrow the surrounding timetable row. */
 export function activityTime(text: string, slot: TimeRange): TimeRange {
   const times = [...text.matchAll(/\(\s*(\d{1,2}(?:[.:]\d{2})?\s*[-–]\s*\d{1,2}(?:[.:]\d{2})?)\s*\)/g)];
-  if (times.length !== 1) return slot;
-  const time = parseTimeRange(times[0][1]);
-  return time && time.startMin >= slot.startMin && time.endMin <= slot.endMin ? time : slot;
+  return times.length === 1 ? narrowTime(slot, parseTimeRange(times[0][1])) : slot;
 }
 
 /** Parses "08-09", "8 - 10", "20:21", "08:00-10:00", "8.30-10". */

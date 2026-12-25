@@ -21,6 +21,8 @@ export class Grid {
   readonly cells: GridCell[] = [];
   rows = 0;
   cols = 0;
+  /** A sheet with no text but a picture on it (a pasted scan) is unreadable, not blank. */
+  pictures = false;
 
   constructor(readonly name: string) {}
 
@@ -102,6 +104,7 @@ export async function loadWorkbook(data: Buffer): Promise<Grid[]> {
   for (const sheet of workbook.worksheets) {
     if (sheet.state !== "visible") continue;
     const grid = new Grid(sheet.name);
+    grid.pictures = sheet.getImages().length > 0;
     const rows = visibleCounts(sheet.rowCount, (i) => sheet.findRow(i)?.hidden);
     const cols = visibleCounts(sheet.columnCount, (i) => isSpacer(sheet.getColumn(i)));
     const merges = new Map<string, { bottom: number; right: number }>();

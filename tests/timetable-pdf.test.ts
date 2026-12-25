@@ -98,4 +98,47 @@ describe.skipIf(!reader)("timetable PDFs, read from the published documents", ()
     // The caption of the room box is not part of the lecture's name, and its lecturer is.
     expect(day(tables, "111 a", 2)[0]).toMatchObject({ courseName: "GEOMETRIE DESCRIPTIVĂ", teacher: "C.Voicu", room: "NM" });
   });
+
+  it("keeps the two language classes of a shared cell apart, each in its room (Construcții, year 1)", async () => {
+    const { tables } = await read("ct-ing-civila-an1-2026-27-sem1.pdf", printedSlugs.CT, {
+      label: "1. ANI ING CIVILA ORARE SEM 1 2026-2027", context: "Orare semestrul I V9 06/10/26",
+    });
+    const at = (group: string, weekday: number, hour: number) =>
+      day(tables, group, weekday).filter((e) => e.startMin === hm(hour)).map((e) => [e.courseName, e.room]).sort();
+    expect(at("111 a", 3, 16)).toEqual([["Limba Franceză M.Popescu", "A310"], ["Limba engleză M.Miuțescu", "A309"]]);
+    expect(at("113 a", 4, 12)).toEqual([["Limba Germană Dorothea Dicke", "A110"], ["Limba engleză P.Grigoraș", "A309"]]);
+    // Two semigroups share the chemistry lab, each every other week, in the room written below.
+    expect(day(tables, "112 a", 1).find((e) => e.courseName === "Chimie")).toMatchObject({ room: "Lab.CHIMIE ET.1", weeks: "alt", kind: "lab" });
+    expect(tables.flatMap((t) => t.entries).filter((e) => /Chimie Chimie/.test(e.courseName))).toEqual([]);
+  });
+
+  it("reads a cell split by a diagonal as classes held every other week (Construcții, year 2)", async () => {
+    const { tables } = await read("ct-ing-civila-an2-2026-27-sem1.pdf", printedSlugs.CT, {
+      label: "2. ANII ING CIVILA ORARE SEM 1 2026-2027", context: "Orare semestrul I V9 06/10/26",
+    });
+    const at = (group: string, weekday: number, hour: number) =>
+      day(tables, group, weekday).filter((e) => e.startMin === hm(hour)).map((e) => [e.courseName, e.room, e.weeks]).sort();
+    expect(at("121 a", 2, 10)).toEqual([["Geol.LG", null, "alt"], ["Hidr. L", null, "alt"]]);
+    expect(at("121 a", 1, 16)).toEqual([["Matem.as.de calc.", "A310", "alt"], ["Sport", null, "alt"]]);
+    expect(at("122 a", 1, 16)).toEqual([["M.a.c.", null, "alt"], ["Matem.as.de calc.", "A310", "alt"]]);
+    // One class and the laboratory it is held in, not two classes.
+    expect(at("124 a", 1, 16)).toEqual([["Matem.", "Lab Mate.", "alt"]]);
+    // A lecturer's name that wrapped to a second line is still one class.
+    expect(at("122 a", 4, 12)).toEqual([["M.a.c. Jinyoung Cho", null, "alt"]]);
+    // A diagonal under only the last hour of a long lecture does not make the lecture alternate.
+    expect(at("121 a", 3, 10)).toEqual([["REZISTENŢA MATERIALELOR 1", "NM", "all"]]);
+    // The hours written in a cell are when it is held, not part of the course's name.
+    expect(tables.flatMap((t) => t.entries).filter((e) => /\d-\d+$/.test(e.courseName))).toEqual([]);
+  });
+
+  it("gives group 3 its French seminar and names the physics seminar (IEE, Inginerie electrică, year 1)", async () => {
+    const { tables } = await read("iee-ing-electrica-an1-2026-27-sem1.pdf", printedSlugs.IEE, {
+      label: "orar 1 Ing Electrica 26-27 sem1_1.pdf", context: "Licenta - ET - Sem 1 - An 1",
+    });
+    expect(day(tables, "3/1", 3).filter((e) => e.startMin === hm(8)).map((e) => [e.courseName, e.room, e.teacher])).toEqual([
+      ["Lb.Engleză", "A 216", "Patricia GRIGORAȘ"], ["Lb.Franceză", "C 002", "Mihaela POPESCU"],
+    ]);
+    expect(day(tables, "1/1", 1)[0]).toMatchObject({ courseName: "Fizică", kind: "seminar", room: "A 216", teacher: null, weeks: "odd" });
+    expect(day(tables, "3/1", 1)[0]).toMatchObject({ courseName: "Fizică", weeks: "even" });
+  });
 });

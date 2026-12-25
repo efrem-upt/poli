@@ -224,9 +224,10 @@ export function fold(value: string): string {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
-// Words in building and faculty names that say nothing about which one it is.
+// Words in building and faculty names that say nothing about which one it is. Three faculties
+// are of "Inginerie", so the word alone would send an Electrical Engineering student to Chimie.
 const COMMON = new Set(
-  "a al ale and bd building cladirea corp corpul de din facultatea faculty for in inclusiv la of pentru si str the unconfirmed".split(" "),
+  "a al ale and bd building cladirea corp corpul de din facultatea faculty for in inclusiv inginerie la of pentru si str the unconfirmed".split(" "),
 );
 
 export function wordsOf(value: string): Set<string> {

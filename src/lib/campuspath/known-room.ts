@@ -18,6 +18,13 @@ for (const room of catalogue.rooms) {
 
 const key = (location: string) => roomKey(location.trim().replace(/^(?:room|sala)\s+/i, ""));
 
+const siteById = new Map(catalogue.rooms.map((room) => [`room:${room.id}`, room.site]));
+
+/** The site of a classroom, by the id the service gives it ("room:electro-b419" is in "electro"). */
+export function catalogueSite(id: string): string | undefined {
+  return siteById.get(id);
+}
+
 /** A meeting location can also be an address, a café or a video link. */
 export function campusRoomCode(location: string | null): string | undefined {
   if (!location) return undefined;
@@ -56,7 +63,7 @@ export function campusRoomSite(location: string | null, faculty?: string | null)
   const found = roomSites(location);
   if (!found) return null;
   if (found.sites.length === 1) return found.sites[0];
-  const wanted = [...wordsOf(faculty ?? "")].filter((word) => word !== "inginerie");
+  const wanted = [...wordsOf(faculty ?? "")];
   if (!wanted.length) return null;
   const score = (site: string) => {
     const listed = wordsOf(found.keys.flatMap((k) => users.get(`${k}@${site}`) ?? []).join(" "));

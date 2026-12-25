@@ -19,12 +19,15 @@ const TRIP_MODE: Record<TravelMode, TravelOption["mode"]> = { walking: "walk", b
 export function GetThere({
   place,
   startsWalkthrough,
+  automatic,
   at,
   mapsKey,
 }: {
   place: Place;
   /** True when the map pin is the first stop of the indoor route; false when it is a building as a whole. */
   startsWalkthrough: boolean;
+  /** The planner chose that first stop as the entrance nearest the room, not the student. */
+  automatic: boolean;
   /** Start of the class, "HH:MM", to say when to leave. */
   at: string | null;
   mapsKey: string | null;
@@ -66,7 +69,9 @@ export function GetThere({
         <div>
           <p className="font-semibold text-slate-900">{startsWalkthrough ? t.entrance(place.name) : place.name}</p>
           {place.address && <p className="text-sm text-slate-600">{place.address}</p>}
-          <p className="mt-1 text-xs text-slate-500">{startsWalkthrough ? t.entranceHint : messages.campus.lost.mapHint}</p>
+          {(!startsWalkthrough || automatic) && (
+            <p className="mt-1 text-xs text-slate-500">{startsWalkthrough ? t.entranceHint : messages.campus.lost.mapHint}</p>
+          )}
           {place.approximate && <p className="mt-1 text-xs text-slate-600">{messages.calendar.trip.approximate}</p>}
         </div>
         {origin ? (

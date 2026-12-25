@@ -1,7 +1,8 @@
 import unittest
+from unittest import mock
 
 from campuspath.routing import (EXAMPLE_END, EXAMPLE_START, HOP_METRES, RouteQuestion, Tour, direction,
-                                marker_distance)
+                                marker_distance, split_request)
 
 
 class RoutingTests(unittest.TestCase):
@@ -46,6 +47,15 @@ class RoutingTests(unittest.TestCase):
         for origin in ("x" * 201, 355, ["AC entrance"]):
             with self.assertRaises(RouteQuestion):
                 self.tour.plan("B419", origin=origin)
+
+    def test_runs_of_spaces_never_reach_the_patterns_that_split_a_request(self):
+        # "sunt la" and 992 spaces backtracked for seconds, stalling the whole service.
+        with mock.patch("campuspath.routing.split_request", wraps=split_request) as split:
+            with self.assertRaises(RouteQuestion):
+                self.tour.plan("sunt la" + " " * 992 + "x", "auto")
+        split.assert_called_once_with("sunt la x")
+        spaced = self.tour.plan("\tFrom   the AC entrance \n to \u00a0 B419  ")
+        self.assertEqual((spaced["steps"][0]["index"], spaced["steps"][-1]["index"]), (self.entrance, self.lab))
 
     def test_missing_start_and_ambiguous_lobby_require_a_choice(self):
         with self.assertRaises(RouteQuestion) as absent:

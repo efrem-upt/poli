@@ -19,12 +19,15 @@ type Choice = CampusPlace & { distance?: number };
 export function StartPicker({
   open,
   locate,
+  reason,
   onClose,
   onPick,
 }: {
   open: boolean;
   /** Start by ranking buildings near the student. */
   locate: boolean;
+  /** Why the planner is asking for another start. */
+  reason?: string;
   onClose: () => void;
   onPick: (place: CampusPlace) => void;
 }) {
@@ -112,6 +115,7 @@ export function StartPicker({
 
   return (
     <Modal open={open} title={t.picker.title} onClose={onClose}>
+      {reason && <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">{reason}</p>}
       <label className="sr-only" htmlFor="campus-start-search">
         {t.picker.search}
       </label>

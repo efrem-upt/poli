@@ -98,7 +98,7 @@ export function Journey({
             <span aria-hidden className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-600 text-sm font-bold text-white">1</span>
             {t.journey.leg1}
           </h3>
-          <GetThere place={place} startsWalkthrough={!!entrance && !!indoors} at={context.at ?? null} mapsKey={mapsKey} />
+          <GetThere place={place} startsWalkthrough={!!entrance && !!indoors} automatic={!!route?.automatic} at={context.at ?? null} mapsKey={mapsKey} />
         </section>
       )}
 

@@ -57,7 +57,7 @@ Among routes of equal length the planner takes the one whose hotspots are drawn 
 
 For each checkpoint on the route, the renderer fetches the source cube tiles, projects a view toward the outgoing hotspot and draws a marker at its published bearing. When the incoming bearing is available, the camera turns from the arrival direction toward the next marker. A direction is built from the turn and from what the survey saw ahead: **Turn right and take the stairs up to floor 2**, **Take the lift to floor 1**, **Follow the corridor toward the display hall**, **Leave the building toward the Corp D entrance**. It names the next checkpoint only when that has a short name, and never reads out a bare checkpoint number. The B419 example also includes landmark directions checked against those views, in both languages. FFmpeg encodes the sequence as a 960 × 540 H.264 MP4, with three seconds per checkpoint.
 
-The bundled example works immediately. New routes need internet access for uncached panoramas. Tile and video caches live under `.cache/`. Repeated requests for a route share a render, and only finished movies are served.
+The bundled example works immediately. New routes need internet access for uncached panoramas. Tile and video caches live under `.cache/`. Repeated requests for a route share a render, and only finished movies are served. One movie renders at a time, and at most 20 may be waiting or rendering (set `CAMPUSPATH_RENDER_QUEUE` to change this). Beyond that, a new movie answers with the `error` state and a message asking to try again, while its written directions arrive as usual. There is no per-user limit, and nothing is removed from the caches.
 
 ## Use the API
 

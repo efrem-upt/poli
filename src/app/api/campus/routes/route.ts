@@ -1,8 +1,9 @@
 import { planRoute } from "@/lib/campuspath/client";
 import { campusError, withCampus } from "@/lib/campuspath/http";
+import { catalogueSite } from "@/lib/campuspath/known-room";
 import { hasIndoorRoute, isClassroomId } from "@/lib/campuspath/links";
 import type { PlanRequest } from "@/lib/campuspath/types";
-import { placeByName, placeResolver } from "@/lib/schedule";
+import { placeByName, placeBySite, placeResolver } from "@/lib/schedule";
 import { studiesInHunedoara } from "@/lib/catalog";
 
 /** A choice from a list (a checkpoint number or a classroom id), or "auto" for the nearest entrance. */
@@ -47,10 +48,16 @@ export async function POST(request: Request) {
       return Response.json({ question: outcome.question });
     }
 
-    // A timetable code such as 303CP can identify the building even when the tour has no room.
+    // A room of the catalogue is in its own site's building, whatever the request named before the
+    // student chose it. Its code or name does not say where it is: one building's room numbering
+    // also fits rooms of others. When the site is not confirmed, only the named building is left.
     const room = outcome.kind === "route" ? outcome.route.destination : undefined;
-    const namedBuilding = req.hint ?? room?.area;
-    const place = (namedBuilding && placeByName(namedBuilding, user.facultyId)) || placeResolver(user.facultyId)(room?.code || req.prompt);
+    const site = room && catalogueSite(room.index);
+    const named = req.hint ? placeByName(req.hint, user.facultyId) : null;
+    const place = room
+      ? ((site && placeBySite(site, user.facultyId)) || named)
+      // A timetable code such as 303CP can identify the building even when the tour has no room.
+      : (named || placeResolver(user.facultyId)(req.prompt));
     const building = place && !place.guessed ? place : null;
     return Response.json(outcome.kind === "route" ? { route: outcome.route, building } : { question: outcome.question, building });
   });

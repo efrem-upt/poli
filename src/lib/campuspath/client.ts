@@ -1,5 +1,7 @@
 import "server-only";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import type { Locale } from "@/i18n/config";
 import { appVideo, isVideoKey, pickForTimetable, type MediaKind } from "./links";
 import { campuspathBase, campuspathLost, CampuspathUnavailable } from "./service";
@@ -156,21 +158,24 @@ export async function qrCode(input: { link: string; format: "svg" | "png"; host:
   const send = async () => {
     const base = new URL(await campuspathBase());
     return new Promise<{ status: number; type: string; body: Buffer }>((resolve, reject) => {
-      const req = httpRequest(
-        {
-          hostname: base.hostname,
-          port: base.port || 80,
-          path: `${base.pathname.replace(/\/$/, "")}/api/qr?${query({ link: input.link, format: input.format })}`,
-          headers: { Host: input.host },
-          timeout: TIMEOUT_MS,
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on("data", (c: Buffer) => chunks.push(c));
-          res.on("end", () => resolve({ status: res.statusCode ?? 502, type: String(res.headers["content-type"] ?? ""), body: Buffer.concat(chunks) }));
-          res.on("error", reject);
-        },
-      );
+      const secure = base.protocol === "https:";
+      const options = {
+        hostname: base.hostname,
+        port: base.port || (secure ? 443 : 80),
+        path: `${base.pathname.replace(/\/$/, "")}/api/qr?${query({ link: input.link, format: input.format })}`,
+        headers: { Host: input.host },
+        timeout: TIMEOUT_MS,
+      };
+      const onResponse = (res: IncomingMessage) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 502, type: String(res.headers["content-type"] ?? ""), body: Buffer.concat(chunks) }));
+        res.on("error", reject);
+      };
+      // Node would check the certificate against the Host header above. It is the service's, not the app's.
+      const req = secure
+        ? httpsRequest({ ...options, servername: isIP(base.hostname) ? "" : base.hostname }, onResponse)
+        : httpRequest(options, onResponse);
       req.on("timeout", () => req.destroy(new Error("timeout")));
       req.on("error", reject);
       req.end();
@@ -209,6 +214,7 @@ export async function mediaFile(key: string, kind: MediaKind, headers: Headers):
     if (value) out.set(name, value);
   }
   // Only signed-in students reach the proxy, so shared caches must not keep the file.
-  out.set("Cache-Control", "private, max-age=86400");
+  // An error is not the file: a video that is missing now may be rendered again in a minute.
+  out.set("Cache-Control", response.ok || response.status === 304 ? "private, max-age=86400" : "no-store");
   return new Response(response.body, { status: response.status, headers: out });
 }

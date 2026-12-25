@@ -23,7 +23,9 @@ export default async function CampusRoute({ searchParams }: PageProps<"/campus">
   const faculty = facultyOf(user.facultyId)?.name ?? null;
   // The building a link names is the one this student's timetable gives the room, with what
   // is known about it: whether a rule placed the room there or it is only a guess.
-  const own = link.to ? place(link.to) : null;
+  // A link that pins a classroom (`dest`) already says which room: the student's own room
+  // rules, applied to its code, could put it in another building.
+  const own = link.to && !link.dest ? place(link.to) : null;
   let timetablePlace = own?.guessed ? null : own;
   if (link.building && link.building !== timetablePlace?.name) timetablePlace = placeByName(link.building, user.facultyId);
   const rooms = semester ? groupRooms(studentWeek(user, semester), place, locale) : [];

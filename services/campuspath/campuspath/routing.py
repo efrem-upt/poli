@@ -270,6 +270,9 @@ class Tour:
             start = None
         if not isinstance(prompt, str) or len(prompt) > 1000 or not isinstance(origin, (str, type(None))) or len(origin or "") > 200:
             raise RouteQuestion("ask.length", "destination")
+        # A long run of spaces makes the patterns that split a request backtrack for seconds,
+        # during which nothing else in the service runs.
+        prompt = " ".join(prompt.split())
         origin_text, end_text = split_request(prompt)
         if origin and origin.strip():
             # As in a link, a bare number is a checkpoint, not a room code.

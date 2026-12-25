@@ -110,7 +110,7 @@ export function CampusPage({
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"route" | "example" | null>(initial.to ? "route" : null);
   const [unavailable, setUnavailable] = useState(false);
-  const [picker, setPicker] = useState<{ locate: boolean } | null>(null);
+  const [picker, setPicker] = useState<{ locate: boolean; reason?: string } | null>(null);
   const [browsing, setBrowsing] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -128,7 +128,7 @@ export function CampusPage({
 
   useEffect(() => {
     if (!focusNextResult.current || busy || picker || (!result && !question && !buildingOnly && !unavailable && !error)) return;
-    const selector = question ? "#campus-question" : buildingOnly ? "#campus-journey-title" : unavailable ? "#campus-down-title" : error ? "[role=alert]" : "h2";
+    const selector = question ? "#campus-question" : unavailable ? "#campus-down-title" : error ? "[role=alert]" : buildingOnly ? "#campus-journey-title" : "h2";
     const heading = resultBox.current?.querySelector<HTMLElement>(selector);
     if (heading) {
       focusNextResult.current = false;
@@ -205,12 +205,19 @@ export function CampusPage({
         if ("question" in answer) {
           const q = answer.question;
           if (q.field === "start" && q.needsChoice && !q.options.length) {
+            // A start that was sent and has no view needs saying why another one is asked for.
+            const reason = q.key === "ask.start_room" ? q.message : undefined;
+            if (reason) setError(reason);
             resume.current = true;
-            setPicker({ locate: false });
+            setPicker({ locate: false, reason });
           } else if (q.options.length) {
             setQuestion(q);
           } else {
-            finishAtBuilding(answer.building ?? input.timetable ?? null);
+            // A room of the timetable is never a typo: not finding it needs no message.
+            const silent = q.key === "ask.unknown" && q.field === "destination" && input.timetable !== undefined;
+            if (!silent) setError(q.message);
+            // With no building to show, a message stands alone: the journey card would hide it.
+            if (silent || input.timetable) finishAtBuilding(answer.building ?? input.timetable ?? null);
           }
           return;
         }
@@ -223,8 +230,10 @@ export function CampusPage({
         if (used && !route.automatic) chooseStart(toStart(used));
       } catch (e) {
         if (mine !== generation.current) return;
-        if (input.timetable !== undefined) finishAtBuilding(input.timetable);
-        else failWith(e);
+        failWith(e);
+        // The timetable's building still shows, beside what went wrong. Without one, the journey
+        // card would hide the message and its "Try again".
+        if (input.timetable) finishAtBuilding(input.timetable);
       } finally {
         if (mine === generation.current) setBusy(null);
       }
@@ -286,7 +295,9 @@ export function CampusPage({
         // as a guess. That guess must not outvote a building the room really is in.
         hint: initial.building && initial.building !== faculty ? initial.building : undefined,
         faculty: faculty ?? undefined,
-        timetable: timetablePlace,
+        // Only a link from the timetable or calendar names a class or its building. Anything
+        // else may hold a typo, which the student has to hear about.
+        timetable: initial.building || initial.course ? timetablePlace : undefined,
         auto: !initial.from,
         from: first ? undefined : initial.from,
       };
@@ -303,7 +314,9 @@ export function CampusPage({
     }
     const destination = prompt.trim();
     if (context.requestedRoom && roomKey(destination) === roomKey(context.requestedRoom)) {
-      void plan({ prompt: destination, timetable: context.timetablePlace, hint: context.timetablePlace?.guessed ? undefined : context.building, faculty: faculty ?? undefined });
+      // Asked as the first time: a plain link's typo must not pass for a timetable room now.
+      const timetable = pending.current ? pending.current.timetable : context.timetablePlace;
+      void plan({ prompt: destination, timetable, hint: context.timetablePlace?.guessed ? undefined : context.building, faculty: faculty ?? undefined });
       return;
     }
     const room = rooms.find((r) => roomKey(r.room) === roomKey(destination));
@@ -608,7 +621,7 @@ export function CampusPage({
         {eventRoom && planner}
       </div>
 
-      <StartPicker open={!!picker} locate={!!picker?.locate} onClose={() => {
+      <StartPicker open={!!picker} locate={!!picker?.locate} reason={picker?.reason} onClose={() => {
         setPicker(null);
         resume.current = false;
       }} onPick={pickStart} />

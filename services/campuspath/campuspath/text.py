@@ -100,6 +100,10 @@ TEXT = {
                       "Instalează FFmpeg cu encoderul libx264 pentru a genera videoclipuri."),
     "render.cover": ("Could not save the walkthrough cover", "Coperta traseului video nu a putut fi salvată"),
     "render.encode": ("FFmpeg could not encode the walkthrough. ", "FFmpeg nu a putut coda traseul video. "),
+    "render.busy": ("Too many walkthrough videos are waiting to be made. The written directions still work. "
+                    "Try the video again in a few minutes.",
+                    "Sunt prea multe videoclipuri în așteptare. Indicațiile scrise funcționează în continuare. "
+                    "Încearcă din nou videoclipul în câteva minute."),
     "render.download": ("A panorama could not be loaded from the UPT tour. Check the connection and try again.",
                         "O panoramă nu a putut fi încărcată din turul UPT. Verifică conexiunea și încearcă din nou."),
 }

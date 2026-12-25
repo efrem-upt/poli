@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,15 @@ from .video import RENDER_VERSION, RenderError, render
 
 # The bundled walkthrough in each language: b419.mp4, b419-ro.mp4 and their covers and chapter lists.
 EXAMPLES = {lang: ROOT / "examples" / ("b419" if lang == "en" else "b419-" + lang) for lang in LANGUAGES}
+# Walkthroughs that may be waiting or rendering at once. One worker renders them in turn, so
+# without a limit a burst of requests keeps everyone else waiting for hours.
+QUEUE_LIMIT = 20
+
+
+def queue_limit(value):
+    """The limit CAMPUSPATH_RENDER_QUEUE asks for, or the default for anything but a positive number."""
+    value = (value or "").strip()
+    return int(value) if value.isdecimal() and int(value) > 0 else QUEUE_LIMIT
 
 
 def video_key(tour, route):
@@ -51,6 +61,7 @@ class Videos:
         self.lock = threading.Lock()
         self.workers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="walkthrough")
         self.jobs = {}
+        self.limit = queue_limit(os.environ.get("CAMPUSPATH_RENDER_QUEUE"))
         manifests = [example.with_suffix(".json") for example in EXAMPLES.values()]
         self.examples = {json.loads(manifest.read_text(encoding="utf-8"))["key"]: manifest
                          for manifest in manifests if manifest.is_file()}
@@ -76,6 +87,9 @@ class Videos:
             cached = self.file(key, ".mp4").is_file()
             prior = self.jobs.get(key, {}).get("state")
             if not cached and prior not in ("queued", "rendering"):
+                if sum(job["state"] in ("queued", "rendering") for job in self.jobs.values()) >= self.limit:
+                    # Nothing is stored: asking again once the queue has moved renders it.
+                    return {"state": "error", "key": key, "message": say(route.get("lang", "en"), "render.busy")}
                 self.jobs[key] = {"state": "queued", "completed": 0, "total": len(route["steps"])}
                 self.workers.submit(self._encode, key, route)
         return self.status(key)

@@ -21,6 +21,8 @@ export interface ScheduledNotice extends NotificationLink {
   startsAt: number;
   expiresAt: number;
   date: string;
+  /** No time of day: nothing is counted down to, and no alert is raised. */
+  allDay?: boolean;
   tip?: string;
   directionsHref?: string;
   mapsUrl?: string;
@@ -33,6 +35,8 @@ export function isScheduled(notice: Notice): notice is ScheduledNotice {
 }
 
 function milestones(notice: ScheduledNotice) {
+  // An alert measured from midnight would ring late the evening before.
+  if (notice.allDay) return [];
   return notice.kind === "exam" || notice.kind === "test" ? EXAM_MILESTONES : EVENT_MILESTONES;
 }
 
@@ -57,6 +61,6 @@ export function alertKey(notice: Notice, now: number): string | null {
 
 export function noticeCountdown(notice: ScheduledNotice, now: number, locale: Locale): string {
   const left = Math.ceil((notice.startsAt - now) / 60_000);
-  const days = left <= 120 ? 0 : daysBetween(nowLocal(new Date(now)).date, notice.date);
+  const days = left <= 120 && !notice.allDay ? 0 : daysBetween(nowLocal(new Date(now)).date, notice.date);
   return countdown(days, left, locale);
 }

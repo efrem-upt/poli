@@ -8,7 +8,7 @@ const KINDS = new Set(["lab", "seminar", "project"]);
 
 /**
  * Other groups' sessions of one of the student's labs (or seminars, projects), from today
- * to the end of next week. Query: course (name or acronym), kind (optional).
+ * to the end of next week. Query: course (name or acronym), courseId and kind (optional).
  */
 export async function GET(request: Request) {
   const t = await getT();
@@ -20,7 +20,8 @@ export async function GET(request: Request) {
   if (!course) return Response.json({ error: t.study.makeup.failed }, { status: 400 });
   const from = nowLocal().date;
   const to = addDays(from, 14 - weekday(from));
-  const found = makeupSessions(user, { course, kind: KINDS.has(kind) ? (kind as EntryKind) : undefined, from, to });
+  const courseId = Number(url.searchParams.get("courseId")) || undefined;
+  const found = makeupSessions(user, { course, courseId, kind: KINDS.has(kind) ? (kind as EntryKind) : undefined, from, to });
   if (!found.ok) return Response.json({ sessions: [], own: [], course, from, to });
   return Response.json({ ...found.result, from, to });
 }

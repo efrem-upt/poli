@@ -39,7 +39,7 @@ import { isPublicHoliday } from "./holidays";
 import { meetingsOf } from "./meetings";
 import { calendarSlices, editorInterval } from "./calendar-timing";
 import { applyGoogleSchedule, googleHiddenClasses, resetGoogleClass } from "./google-schedule";
-import { addDays, dayName, daysBetween, describeWeeks, formatMinutes, isDatedMeeting, mondayOf, occursInWeek, weekday } from "./time";
+import { addDays, busyEnd, daysBetween, describeWeeks, formatDate, formatMinutes, isDatedMeeting, mondayOf, occursInWeek, termEnd, weekday, weekEnd } from "./time";
 
 /** Everything the calendar, the assistant and the exports need to know about one event. */
 export interface CalEvent {
@@ -208,6 +208,20 @@ export function placeByName(name: string, facultyId: number | null): Place | nul
   const faculty = facultyId ? db.select().from(faculties).where(eq(faculties.id, facultyId)).get() : undefined;
   if (faculty && faculty.name === name && faculty.lat != null && faculty.lng != null) {
     return { name: faculty.name, address: faculty.address, lat: faculty.lat, lng: faculty.lng, approximate: true, guessed: true };
+  }
+  return null;
+}
+
+/** The building of a site of the room catalogue ("electro"); null when unconfirmed or not in the table. */
+export function placeBySite(site: string, facultyId: number | null): Place | null {
+  const db = getDb();
+  const code = SITE_BUILDING[site];
+  const building = code ? db.select().from(buildings).where(eq(buildings.code, code)).get() : undefined;
+  if (building) return placeByName(building.name, facultyId);
+  // As above: the Hunedoara campus is its faculty's own building.
+  const faculty = facultyId ? db.select().from(faculties).where(eq(faculties.id, facultyId)).get() : undefined;
+  if (faculty && SITE_FACULTY[site] === faculty.shortName?.toLowerCase() && faculty.lat != null && faculty.lng != null) {
+    return { name: faculty.name, address: faculty.address, lat: faculty.lat, lng: faculty.lng, approximate: true };
   }
   return null;
 }
@@ -720,18 +734,23 @@ function originalEvents(
   const t = common[locale].time;
   const place = placeResolver(user.facultyId);
   const events: CalEvent[] = [];
-  const once = occurrenceMoves(user.id);
-  const movedHere = [...once.values()].filter((o) => o.newDate >= from && o.newDate <= to && !isPublicHoliday(o.newDate));
+  const once = [...occurrenceMoves(user.id).values()];
+  // By week, so that a one-week move still counts after the weekly class is moved to another day.
+  const movedOnce = new Set(once.map((o) => replacedKey(o.entryId, o.date)));
+  const movedHere = once.filter((o) => o.newDate >= from && o.newDate <= to && !isPublicHoliday(o.newDate));
+  // The date a moved class would have been on, as its note says it.
+  const day = (date: string) => formatDate(date, { weekday: "short", day: "numeric", month: "short" }, locale);
   const teaching = studentTeaching(user);
   const arrivals = [...(teaching?.changes.values() ?? [])].filter((c) => !c.cancelled && c.newDate >= from && c.newDate <= to);
 
   // Every term the range touches, up to the end of its exam session (dated meetings can fall there).
   const terms = user.groupId ? getDb().select().from(semesters).all().map(withTeachingWeeks) : [];
   for (const semester of terms) {
-    const termEnd = semester.examEnd && semester.examEnd > semester.endDate ? semester.examEnd : semester.endDate;
+    const end = termEnd(semester);
+    const teachingEnd = weekEnd(semester.endDate);
     const first = from > semester.startDate ? from : semester.startDate;
-    const last = to < termEnd ? to : termEnd;
-    const inTerm = ({ date }: { date: string }) => date >= semester.startDate && date <= termEnd;
+    const last = to < end ? to : end;
+    const inTerm = ({ date }: { date: string }) => date >= semester.startDate && date <= end;
     if (first > last && !movedHere.some(inTerm) && !arrivals.some(inTerm)) continue;
     const week = studentWeek(user, semester);
     const changed = teaching ? termChanges(user, semester, teaching, week) : null;
@@ -739,13 +758,13 @@ function originalEvents(
     for (let date = first; date <= last; date = addDays(date, 1)) {
       if (isPublicHoliday(date)) continue;
       // Weekly classes need a teaching week. A dated meeting can also fall in a break or the session.
-      const n = date >= semester.startDate && date <= semester.endDate ? teachingWeek(semester, date) : null;
+      const n = date >= semester.startDate && date <= teachingEnd ? teachingWeek(semester, date) : null;
       const monday = mondayOf(date);
-      const day = weekday(date);
+      const dayOfWeek = weekday(date);
       for (const e of week) {
-        if (e.day !== day || !occursInWeek(e.weeks, n, monday)) continue;
+        if (e.day !== dayOfWeek || !occursInWeek(e.weeks, n, monday)) continue;
         // Moved for this week only: it appears on its new date instead (below).
-        if (once.has(`${e.entryId}:${date}`) || changed?.replaced.has(replacedKey(e.entryId, date))) continue;
+        if (movedOnce.has(replacedKey(e.entryId, date)) || changed?.replaced.has(replacedKey(e.entryId, date))) continue;
         events.push({
           id: `e:${e.entryId}:${date}`,
           type: "class",
@@ -787,7 +806,7 @@ function originalEvents(
         endMin: o.endMin,
         room,
         teacher: e.teacher,
-        note: t.movedOnce(`${dayName(weekday(o.date), locale, "short")} ${o.date} ${formatMinutes(e.startMin)}`),
+        note: t.movedOnce(`${day(o.date)} ${formatMinutes(e.startMin)}`),
         place: place(room),
         entryId: e.entryId,
         courseId: e.courseId,
@@ -813,7 +832,7 @@ function originalEvents(
         endMin: change.newEndMin,
         room,
         teacher: entry.teacher,
-        note: [t.movedByProfessor(professor, `${dayName(weekday(change.date), locale, "short")} ${change.date} ${formatMinutes(entry.startMin)}`), change.note]
+        note: [t.movedByProfessor(professor, `${day(change.date)} ${formatMinutes(entry.startMin)}`), change.note]
           .filter(Boolean).join(" · "),
         place: place(room),
         entryId: entry.id,
@@ -1009,7 +1028,7 @@ export function freeSlots(
       // Clip to the working day, so an evening event cannot produce a slot ending before it starts.
       const gapEnd = Math.min(b.startMin, dayEnd);
       if (gapEnd - cursor >= minMinutes) out.push({ date, startMin: cursor, endMin: gapEnd });
-      cursor = Math.max(cursor, b.endMin);
+      cursor = Math.max(cursor, busyEnd(b));
     }
     if (dayEnd - cursor >= minMinutes) out.push({ date, startMin: cursor, endMin: dayEnd });
   }
@@ -1018,7 +1037,7 @@ export function freeSlots(
 
 /** Whether two time ranges on the same day overlap; back-to-back ranges do not. */
 export function overlaps(a: { startMin: number; endMin: number }, b: { startMin: number; endMin: number }): boolean {
-  return a.startMin < b.endMin && b.startMin < a.endMin;
+  return a.startMin < busyEnd(b) && b.startMin < busyEnd(a);
 }
 
 export interface SlotQuery {

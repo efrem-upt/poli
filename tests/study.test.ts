@@ -470,7 +470,7 @@ describe("labs, make-up sessions, people and the study plan for a student", () =
     const ro = askLocal("Am laborator săptămâna aceasta?", ctx);
     expect(ro).toContain("Săptămâna 9, impară.");
     expect(ro).toContain("Programarea calculatoarelor (lab) — joi, 26 noiembrie 10:00–12:00, B418");
-    expect(ro).toContain("Fizică (lab) — nu săptămâna aceasta; următorul: 2026-12-02");
+    expect(ro).toContain("Fizică (lab) — nu săptămâna aceasta; următorul: mie., 2 dec.");
     const en = askLocal("Do I have lab next week?", ctx);
     expect(en).toContain("Teaching week 10, an even week.");
     expect(en).toContain("Fizică (lab) — Wednesday 2 December 14:00–16:00");

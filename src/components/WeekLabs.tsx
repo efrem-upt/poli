@@ -52,7 +52,8 @@ export function WeekLabs({ user, date, locale }: { user: User; date: string; loc
         </ul>
       )}
 
-      {week.pause && (
+      {/* A class moved or added into a break or the exam session is listed, not denied. */}
+      {week.pause && !week.running.length && (
         <p className="mt-2 text-sm text-slate-600">
           {week.pause === "holiday" || week.pause === "before-semester"
             ? t.noTeaching[week.pause](week.resumes ? formatDate(week.resumes, { day: "numeric", month: "long" }, locale) : "—")
@@ -60,7 +61,7 @@ export function WeekLabs({ user, date, locale }: { user: User; date: string; loc
         </p>
       )}
 
-      {!week.pause && (
+      {(!week.pause || week.running.length > 0) && (
         <div className="mt-3 space-y-4">
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t.thisWeek}</h3>
@@ -83,7 +84,7 @@ export function WeekLabs({ user, date, locale }: { user: User; date: string; loc
                         {!upcoming && (
                           <>
                             {" · "}
-                            <MakeupButton course={e.title} kind={e.kind} />
+                            <MakeupButton course={e.title} courseId={e.courseId} kind={e.kind} />
                           </>
                         )}
                         {e.setByProfessor && <span className="block font-medium text-brand-700">{messagesFor(locale).calendar.event.setBy(e.setByProfessor)}</span>}
@@ -98,7 +99,8 @@ export function WeekLabs({ user, date, locale }: { user: User; date: string; loc
               <p className="mt-1.5 text-sm text-slate-600">{t.nothing}</p>
             )}
           </div>
-          {week.skipped.length > 0 && (
+          {/* In a break every weekly class would be listed here. */}
+          {!week.pause && week.skipped.length > 0 && (
             <div className="rounded-2xl bg-slate-50 px-3 py-2.5">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t.notThisWeek}</h3>
               <ul className="mt-2 grid gap-x-5 gap-y-2 sm:grid-cols-2 xl:grid-cols-1">

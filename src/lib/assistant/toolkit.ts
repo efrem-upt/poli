@@ -11,9 +11,10 @@ import type { Locale } from "@/i18n/config";
 import type { User } from "../auth";
 import type { LatLng } from "../directions";
 import { meetingsOf } from "../meetings";
-import type { CalEvent, WeekEntry } from "../schedule";
+import { courseChoices, currentSemester, type CalEvent, type WeekEntry } from "../schedule";
 import { DAY_NAMES, addDays, capitalize, formatDate, formatMinutes, nowLocal, weekday } from "../time";
 import type { AssistantChoice, AssistantLink, StoredPreview } from "./choices";
+import type { CourseName } from "./course-match";
 import type { ReplyCard } from "./reply-card";
 
 /** Types and small parsers shared by every group of assistant tools. */
@@ -36,6 +37,8 @@ export interface ToolContext {
   confirmPreview?: (proposal: StoredPreview) => string | undefined;
   acceptedId?: number;
   savedReply?: string;
+  /** Where email_calendar sent the calendar in this turn. */
+  emailedTo?: string;
   /** Tappable choices to show under the reply (set by show_choices). */
   choices?: AssistantChoice[];
   /** Result selected for display in this turn. */
@@ -187,6 +190,20 @@ export function brief(e: CalEvent) {
     } : {}),
     ...(e.attendance ? { attendance: e.attendance } : {}),
   };
+}
+
+/** Every course of the student, followed or not, hidden or not: what a course name can mean. */
+export function studentCourses(user: User): CourseName[] {
+  const semester = currentSemester();
+  return semester ? courseChoices(user, semester).map((c) => ({ title: c.name, abbr: c.abbr })) : [];
+}
+
+/** What the tools already did in a turn whose engine then gave no proper answer, for the student to read. */
+export function doneSoFar(ctx: ToolContext): string | undefined {
+  const t = assistant[ctx.locale ?? "en"].api;
+  const changed = ctx.changed || ctx.setLocale || ctx.checklistEdits?.length;
+  const done = [ctx.emailedTo && t.emailed(ctx.emailedTo), ctx.savedReply ?? (changed ? t.interrupted : undefined)].filter(Boolean);
+  return done.length ? done.join(" ") : undefined;
 }
 
 /** Adds a button under the reply that opens an in-app page. */

@@ -19,7 +19,7 @@ identity system signs people in. Only UPT's IT team can answer that.
 
 | Option | What UPT does | What changes in Poli |
 |---|---|---|
-| A link in the portal to Poli on a UPT address, such as `poli.upt.ro` | DNS record, a server (or keep the current host), add the link | Set `APP_URL`. Add the new `/api/google/callback` address to the Google OAuth client |
+| A link in the portal to Poli on a UPT address, such as `poli.upt.ro` | DNS record, a server (or keep the current host), add the link | Set `APP_URL`, and on a server other than Railway `TRUSTED_CLIENT_IP_HEADER` (see below). Add the new `/api/google/callback` address to the Google OAuth client |
 | The same, plus signing in with the institutional account | Say which identity system they use and register Poli as a client | A sign-in route for that system, which creates or links the account by e-mail |
 | Poli under a path, such as `student.upt.ro/poli` | Route that path to Poli's server | A Next.js `basePath`, and the app's own `/api/...` addresses have to follow it |
 
@@ -27,6 +27,11 @@ The first option needs no new code and is the place to start. The second is the 
 makes it feel like part of the portal: nobody creates a password, and professors are
 recognised from the university's data. It is not built yet, because it depends on the
 identity system.
+
+On a UPT server, set `TRUSTED_CLIENT_IP_HEADER` to the header in which the proxy in front of
+Poli puts the visitor's address, and make the proxy overwrite any value the visitor sends.
+Without it every visitor counts as one client: 30 wrong sign-ins from anyone block everyone's
+sign-in for 15 minutes, and everyone shares the limit of 30 registration links.
 
 ## Setting up professors today
 

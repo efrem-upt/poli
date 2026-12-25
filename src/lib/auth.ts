@@ -55,10 +55,16 @@ export function rotateCalendarFeed(userId: string) {
   getDb().update(users).set({ feedToken: newFeedToken() }).where(eq(users.id, userId)).run();
 }
 
+let warnedNoClientHeader = false;
+
 /** Railway sets X-Real-IP at ingress. Other trusted proxies can explicitly name the header they overwrite. */
 export function loginClientAddress(headers: Pick<Headers, "get">) {
   const header = process.env.TRUSTED_CLIENT_IP_HEADER || (process.env.RAILWAY_ENVIRONMENT_ID && "x-real-ip")
     || (process.env.NODE_ENV === "development" && "x-forwarded-for");
+  if (!header && process.env.NODE_ENV === "production" && !warnedNoClientHeader) {
+    warnedNoClientHeader = true;
+    console.warn("TRUSTED_CLIENT_IP_HEADER is not set: all visitors share one sign-in and registration limit.");
+  }
   const address = header && headers.get(header)?.split(",").at(-1)?.trim();
   return address && isIP(address) ? address : "unidentified";
 }
@@ -71,6 +77,13 @@ const WINDOW_MS = 15 * 60_000;
 const EMAIL_LIMIT = 5;
 const CLIENT_LIMIT = 30;
 
+const emailKeyOf = (address: string) => `email:${sha256(normalizeEmail(address))}`;
+
+/** Lifts an address's sign-in lock, for someone who has proved the mailbox is theirs. */
+export function clearLoginFailures(email: string) {
+  failures.delete(emailKeyOf(email));
+}
+
 export function authenticate(email: string, password: string, client: string) {
   const now = Date.now();
   // Fixed windows expire in insertion order.
@@ -79,7 +92,7 @@ export function authenticate(email: string, password: string, client: string) {
     failures.delete(key);
   }
   const address = normalizeEmail(email);
-  const emailKey = `email:${sha256(address)}`;
+  const emailKey = emailKeyOf(address);
   const keys = [[emailKey, EMAIL_LIMIT], [`client:${client}`, CLIENT_LIMIT]] as const;
   let until = 0;
   for (const [key, limit] of keys) {

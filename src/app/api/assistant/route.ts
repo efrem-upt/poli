@@ -9,7 +9,7 @@ import { getLocale, getT } from "@/i18n/server";
 import type { Messages } from "@/i18n/messages";
 import { parseChoices, parseLinks, parsePreview, publicPreview } from "@/lib/assistant/choices";
 import { eventEditorTime, optionIndex } from "@/lib/assistant/selection";
-import { askClaude, claudeConfigured, forgetSession } from "@/lib/assistant/claude";
+import { askClaude, ClaudeNoAnswer, claudeConfigured, forgetSession } from "@/lib/assistant/claude";
 import { askGemini, geminiConfigured } from "@/lib/assistant/gemini";
 import { askLocal } from "@/lib/assistant/local";
 import { acceptPreview } from "@/lib/assistant/accept";
@@ -17,6 +17,7 @@ import { latestMessage, reviewTime } from "@/lib/assistant/preview";
 import type { AssistantChunk } from "@/lib/assistant/prompt";
 import { parseReplyCard } from "@/lib/assistant/reply-card";
 import type { ToolContext } from "@/lib/assistant/tools";
+import { doneSoFar } from "@/lib/assistant/toolkit";
 import { beginTurn, discardRunningTurn, endTurn, runningTurn, turnDiscarded } from "@/lib/assistant/turns";
 
 type Engine = "gemini" | "claude" | "basic";
@@ -45,6 +46,7 @@ function failureNotice(engine: Engine, err: unknown, t: Messages["assistant"]["a
     }
     return t.geminiUnreachable;
   }
+  if (err instanceof ClaudeNoAnswer) return t.claudeNoAnswer;
   if (err instanceof Anthropic.AuthenticationError) return t.claudeKey;
   if (err instanceof Anthropic.RateLimitError) return t.claudeLimit;
   if (err instanceof Anthropic.APIError) return t.claudeError(String(err.status ?? "network"));
@@ -176,10 +178,17 @@ export async function POST(request: Request) {
           if (ai === "claude") forgetSession(user);
           console.error(`Assistant: ${ai} request failed`, err);
           notice = failureNotice(ai, err, t);
+          // Tools may already have acted. The built-in assistant knows nothing of that and would
+          // answer as if nothing had happened, so say it instead.
+          const done = doneSoFar(ctx);
+          if (done) {
+            reply += (reply ? "\n\n" : "") + done;
+            send({ type: "text", text: done });
+          }
         }
       }
       if (engine === "basic" && !reply) {
-        reply = ctx.savedReply ?? askLocal(ctx.pickedReply ?? message, ctx);
+        reply = askLocal(ctx.pickedReply ?? message, ctx);
         if (ctx.card) ctx.card.textIsTranscript = true;
         send({ type: "text", text: reply });
       }

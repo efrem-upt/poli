@@ -61,9 +61,11 @@ export async function saveCoursesAction(form: FormData) {
   if (semester) {
     for (const c of courseChoices(user, semester)) {
       if (!c.selectable && !c.slots.length) continue;
-      const enrolled = c.selectable ? form.get(`enrolled-${c.courseId}`) === "on" : true;
+      // A required course has no tick here: one removed in Timetable settings stays removed, lab time and all.
+      const enrolled = c.selectable ? form.get(`enrolled-${c.courseId}`) === "on" : c.enrolled;
       const slot = Number(form.get(`slot-${c.courseId}`));
-      const slotEntryId = enrolled && c.slots.some((s) => s.entryId === slot) ? slot : null;
+      const slotEntryId = !c.selectable && !enrolled ? c.chosenSlotId
+        : enrolled && c.slots.some((s) => s.entryId === slot) ? slot : null;
       db.insert(userCourses)
         .values({ userId: user.id, courseId: c.courseId, enrolled, slotEntryId })
         .onConflictDoUpdate({ target: [userCourses.userId, userCourses.courseId], set: { enrolled, slotEntryId } })

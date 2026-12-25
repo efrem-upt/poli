@@ -2,7 +2,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { getLocale } from "@/i18n/server";
 import { getUser } from "@/lib/auth";
-import { appUrl, connectGoogle, exchangeCode, syncToGoogle } from "@/lib/google";
+import { appUrl, connectGoogle, exchangeCode, GoogleError, syncToGoogle } from "@/lib/google";
 
 /** Google redirects here after consent; store the grant and run the first sync. */
 export async function GET(request: Request) {
@@ -21,12 +21,18 @@ export async function GET(request: Request) {
   if (!code) return back(url.searchParams.get("error") === "access_denied" ? "denied" : "failed");
 
   try {
-    const refreshToken = await exchangeCode(code, request);
-    connectGoogle(user.id, refreshToken);
-    await syncToGoogle(user, user.locale ?? (await getLocale()));
-    return back("synced");
+    connectGoogle(user.id, await exchangeCode(code, request));
   } catch (err) {
     console.error("Google Calendar connect failed", err);
     return back("failed");
   }
+  try {
+    await syncToGoogle(user, user.locale ?? (await getLocale()));
+  } catch (err) {
+    console.error("Google Calendar first sync failed", err);
+    // A revoked grant has already disconnected the account. After anything else it stays
+    // connected, and the settings page says that the sync failed and will be tried again.
+    if (err instanceof GoogleError && err.status === 401) return back("failed");
+  }
+  return back("synced");
 }

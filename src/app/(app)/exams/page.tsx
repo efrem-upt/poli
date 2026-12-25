@@ -11,7 +11,7 @@ import { requireOnboardedUser } from "@/lib/auth";
 import { facultyOf } from "@/lib/catalog";
 import { examAudience, examSitting } from "@/lib/exam-audience";
 import { examReminders } from "@/lib/reminders";
-import { placeResolver } from "@/lib/schedule";
+import { examsForUser, placeResolver } from "@/lib/schedule";
 import { studyBlocks, upcomingExams } from "@/lib/study-plan";
 import { capitalize, formatDate, formatTimeSlot, nowLocal } from "@/lib/time";
 
@@ -37,6 +37,8 @@ export default async function ExamsPage({ searchParams }: PageProps<"/exams">) {
 
   // Every upcoming exam of the session, not just the next 30 days.
   const mine = examReminders(user, new Date(), 366, locale);
+  // With nothing ahead, exams that are over are not the same as none published.
+  const allOver = !mine.length && examsForUser(user).length > 0;
   const fold = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   const all = user.facultyId
     ? db.select().from(exams).where(eq(exams.facultyId, user.facultyId)).orderBy(asc(exams.date), asc(exams.startMin)).all()
@@ -101,7 +103,7 @@ export default async function ExamsPage({ searchParams }: PageProps<"/exams">) {
         mine.map((e) => <ExamCard key={e.id} exam={e} />)
       ) : (
         <p className="card px-4 py-6 text-sm text-slate-600">
-          {all.length ? t.noneBooked : t.noneImported}
+          {allOver ? t.noneUpcoming : all.length ? t.noneBooked : t.noneImported}
         </p>
       )}
 

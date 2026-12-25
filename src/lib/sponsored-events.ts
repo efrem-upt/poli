@@ -54,11 +54,7 @@ function upcoming(event: FreeSlot, today: string) {
 }
 
 function fits(slot: FreeSlot, busy: FreeSlot[]) {
-  return !busy.some((b) => b.date === slot.date && overlaps(slot, {
-    startMin: b.startMin,
-    // A start-only entry occupies its published minute, including at the slot's start.
-    endMin: Math.max(b.endMin, b.startMin + 1),
-  }));
+  return !busy.some((b) => b.date === slot.date && overlaps(slot, b));
 }
 
 function calendarIsFree(user: Parameters<typeof eventsBetween>[0], slot: FreeSlot) {

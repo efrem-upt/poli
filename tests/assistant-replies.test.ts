@@ -296,6 +296,7 @@ describe("Poli reply cards", () => {
     ["Când sunt liber luni?", { type: "free", for: "you", count: 4 }, "11:00–12:00"],
     ["Show my timetable this week", { type: "schedule", from: day, to: "2026-11-29", count: 4 }, "Project meeting"],
     ["When am I free next week?", { type: "free", from: "2026-11-30", to: "2026-12-06" }, "08:00"],
+    ["When am I free on Sunday?", { type: "free", from: "2026-11-29", to: "2026-11-29", count: 1 }, "08:00"],
   ])("returns a grounded card and a speakable answer for %s", async (prompt, expected, detail) => {
     const { card, text } = await ask(prompt, true);
     expect(card).toMatchObject({ ...expected, textIsTranscript: true });
@@ -306,7 +307,7 @@ describe("Poli reply cards", () => {
     expect(history.messages.at(-1)).toMatchObject({ content: text, card });
   });
 
-  it.each(["What does semigrupă mean?", "Ce am pe 2026-11-29?", "Ce am pe 2026-02-30?", "When am I free on Sunday?", "Which exams are next week?"])(
+  it.each(["What does semigrupă mean?", "Ce am pe 2026-11-29?", "Ce am pe 2026-02-30?", "Which exams are next week?"])(
     "keeps a text-only answer for %s", async (prompt) => {
       await ask("What's next?");
       const { card, text } = await ask(prompt);

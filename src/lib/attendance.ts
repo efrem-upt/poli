@@ -7,6 +7,7 @@ import { attendance as attendanceText } from "@/i18n/messages/attendance";
 import { common } from "@/i18n/messages/common";
 import { sponsoredNote } from "@/i18n/messages/sponsored";
 import type { User } from "./auth";
+import { sharedEventsFor } from "./group-events";
 import { kindOrder } from "./kinds";
 import {
   attendanceOccurrenceKey, currentSemester, eventsBetween, examsForUser, extraSessions, placeResolver,
@@ -247,6 +248,12 @@ function lookupSeries(user: User, seriesKey: string, week: ReturnType<typeof stu
       room: event.location || null, teacher: null, note: sponsoredNote(event, locale) };
   }
 
+  if (type === "g") {
+    const event = sharedEventsFor(user.id).find((e) => e.id === key);
+    if (!event) return null;
+    return { ...base, title: event.title, abbr: null, kind: "shared", weeks: t.once, room: event.location, teacher: null, note: null };
+  }
+
   if (type === "p") {
     const p = db
       .select()
@@ -305,7 +312,7 @@ export function seriesDetails(user: User, series: SeriesTally[], locale: Locale 
       weeks: join((p) => p.weeks),
       room,
       // Free-text event locations can be outside the student's faculty.
-      place: parts[0].kind === "personal" || parts[0].kind === "sponsored" ? null : place(firstRoom),
+      place: ["personal", "shared", "sponsored"].includes(parts[0].kind) ? null : place(firstRoom),
       teacher: join((p) => p.teacher),
       note: join((p) => p.note),
       examDates: [...new Set(parts.map((p) => p.examDate).filter((d): d is string => !!d))],

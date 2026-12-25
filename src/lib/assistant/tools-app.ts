@@ -18,6 +18,7 @@ import { publicBaseUrl } from "../export-email";
 import { matchGroups } from "../saved-contacts";
 import { courseChoices, currentSemester, describeGroup, eventsBetween, hiddenClasses, unhideClass, needsSlot } from "../schedule";
 import { DAY_NAMES, addDays, formatMinutes, nowLocal } from "../time";
+import { courseMatcher } from "./course-match";
 import { addLink, brief, fold, num, parseClock, span, str, type AssistantTool } from "./toolkit";
 
 /** Tools for the things the Settings page does: profile, course choices, language, plus opening a page. */
@@ -164,11 +165,12 @@ export const APP_TOOLS: AssistantTool[] = [
     run(input, ctx) {
       const semester = currentSemester();
       if (!semester) return { error: "No semester configured." };
-      const q = fold(str(input.course) ?? "");
+      const q = str(input.course);
       if (!q) return { error: "Say which course." };
-      const hits = courseChoices(ctx.user, semester).filter((c) =>
-        [fold(c.name), fold(c.abbr ?? "")].some((n) => n && (n === q || n.includes(q) || (q.length > 3 && q.includes(n) && n.length > 2))),
-      );
+      const choices = courseChoices(ctx.user, semester);
+      const asCourse = (c: (typeof choices)[number]) => ({ title: c.name, abbr: c.abbr });
+      const means = courseMatcher(q, choices.map(asCourse));
+      const hits = choices.filter((c) => means(asCourse(c)));
       if (!hits.length) return { error: "No course with a choice matches; see list_course_choices." };
       if (hits.length > 1) return { error: "Several courses match; ask which one.", candidates: hits.map((c) => c.name) };
       const [c] = hits;

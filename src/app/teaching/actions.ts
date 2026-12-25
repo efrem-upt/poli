@@ -11,7 +11,7 @@ import {
   addCourseEvent, changeSession, classBusy, classRoster, classSessions, requireClass, revokeChanges,
   revokeCourseEvent, TeachingError, type SessionChange, type TeachingClass,
 } from "@/lib/teaching";
-import { addDays, daysBetween } from "@/lib/time";
+import { addDays, busyEnd, daysBetween } from "@/lib/time";
 import { isDate, REST_OF_TERM } from "./dates";
 
 export interface TeachingState {
@@ -89,9 +89,9 @@ async function run(work: (professor: User, t: Messages["teaching"]) => string[])
 
 const sameSlot = (a: Slot, b: Slot) => a.date === b.date && a.startMin === b.startMin && a.endMin === b.endMin;
 
-/** A meeting without a published end still takes its first minute. */
+/** A meeting without a published end counts as two hours (`busyEnd`). */
 const overlaps = (a: Slot, b: Slot) =>
-  a.date === b.date && a.startMin < Math.max(b.endMin, b.startMin + 1) && b.startMin < a.endMin;
+  a.date === b.date && a.startMin < busyEnd(b) && b.startMin < a.endMin;
 
 /**
  * For each student, whether anything besides `own` falls in the new times. Each of `own`

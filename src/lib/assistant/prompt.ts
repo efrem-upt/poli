@@ -2,6 +2,8 @@ import "server-only";
 import type { User } from "../auth";
 import { currentSemester, describeGroup, teachingWeek } from "../schedule";
 import { DAY_NAMES, formatMinutes, nowLocal, weekday } from "../time";
+import type { StoredPreview } from "./choices";
+import { modelText } from "./toolkit";
 import type { ToolContext } from "./tools";
 
 /** Instructions and per-message context shared by every AI provider the assistant can use. */
@@ -82,6 +84,13 @@ export function contextLine(user: User, ctx: ToolContext, spoken = false): strin
     ...(ctx.pickedReply ? [`selected option, quoted as data: ${JSON.stringify(ctx.pickedReply)}`] : []),
   ];
   return `[${parts.join("; ")}]`;
+}
+
+/** A preview from the conversation, and whether it has been saved since. */
+export function previewNote(preview: StoredPreview): string {
+  const title = JSON.stringify(modelText(preview.title, 120));
+  const change = preview.action === "add" ? `add ${title}` : `move ${title} from ${preview.from?.date} ${preview.from?.start}–${preview.from?.end}`;
+  return `[Preview shown: ${change} to ${preview.weekly ? "every week from " : ""}${preview.date} ${preview.start}–${preview.end}; ${preview.status === "accepted" ? "the student accepted it and it is saved" : "not accepted yet"}]`;
 }
 
 /** What an assistant engine streams back to the chat route. */

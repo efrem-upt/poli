@@ -7,7 +7,7 @@ import type { User } from "./auth";
 import { googleHiddenClasses } from "./google-schedule";
 import { attendanceActivityId, kindOrder } from "./kinds";
 import { currentSemester, eventsBetween, studentWeek, type Semester } from "./schedule";
-import { nowLocal } from "./time";
+import { nowLocal, termEnd } from "./time";
 
 export interface AttendanceActivity {
   courseKey: string;
@@ -46,12 +46,14 @@ function semesterActivities(user: User, semester: Semester) {
  */
 function semesterSessions(user: User, semester: Semester, now: { date: string; minutes: number }) {
   const toCome = new Map<string, number>(), unmarked = new Map<string, number>();
-  for (const event of eventsBetween(user, semester.startDate, semester.endDate)) {
-    if (event.type !== "class" || !event.courseKey) continue;
+  // Up to the end of the exam session: a professor can move or add a class into it.
+  for (const event of eventsBetween(user, semester.startDate, termEnd(semester))) {
+    // A marked session is settled, even one later today: it is neither still to come nor unmarked.
+    if (event.type !== "class" || !event.courseKey || event.attendance) continue;
     const id = attendanceActivityId({ courseKey: event.courseKey, kind: event.kind });
     const over = event.date < now.date || (event.date === now.date && event.endMin <= now.minutes);
-    if (!over) toCome.set(id, (toCome.get(id) ?? 0) + 1);
-    else if (!event.attendance) unmarked.set(id, (unmarked.get(id) ?? 0) + 1);
+    const tally = over ? unmarked : toCome;
+    tally.set(id, (tally.get(id) ?? 0) + 1);
   }
   return { toCome, unmarked };
 }

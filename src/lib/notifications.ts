@@ -13,8 +13,10 @@ import { eventsBetween, type CalEvent } from "./schedule";
 import { teachingNotices } from "./teaching-notices";
 import { addDays, capitalize, daysBetween, formatDate, formatMinutes, localInstant, nowLocal } from "./time";
 
-function dateAndTime(date: string, minutes: number, locale: Locale) {
-  return `${capitalize(formatDate(date, { weekday: "short", day: "numeric", month: "short" }, locale))} · ${formatMinutes(minutes)}`;
+/** The date and the time of day, or "All day" for something without one. */
+function dateAndTime(date: string, minutes: number, locale: Locale, allDay?: boolean) {
+  const time = allDay ? messages[locale].calendar.personal.allDay : formatMinutes(minutes);
+  return `${capitalize(formatDate(date, { weekday: "short", day: "numeric", month: "short" }, locale))} · ${time}`;
 }
 
 function scheduledNotice(event: CalEvent, today: string, now: number, locale: Locale): ScheduledNotice | null {
@@ -44,9 +46,9 @@ function scheduledNotice(event: CalEvent, today: string, now: number, locale: Lo
   return {
     id: event.occurrence ? event.id : `${event.seriesKey}:${event.originalDate ?? event.date}`,
     kind: event.kind, category: kindLabel(event.kind, locale), title: event.title,
-    date: event.date, startsAt, expiresAt, href,
-    detail: [dateAndTime(event.date, event.startMin, locale), location, event.place?.name].filter(Boolean).join(" · "),
-    directionsHref: destination ? campusJourneyHref({ to: destination, building: event.place?.name, course: event.title, date: event.date, at: startTime }) : undefined,
+    date: event.date, startsAt, expiresAt, href, ...(event.allDay ? { allDay: true } : {}),
+    detail: [dateAndTime(event.date, event.startMin, locale, event.allDay), location, event.place?.name].filter(Boolean).join(" · "),
+    directionsHref: destination ? campusJourneyHref({ to: destination, building: event.place?.name, course: event.title, date: event.date, at: event.allDay ? undefined : startTime }) : undefined,
     mapsUrl: event.place ? `https://www.google.com/maps/search/?api=1&query=${event.place.lat},${event.place.lng}` : undefined,
     // The tips talk about exams, so a professor's test goes without.
     tip: exam ? examTips({ course: event.title, room: event.room, building: event.place?.name ?? null,

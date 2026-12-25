@@ -12,7 +12,7 @@ import { queueGoogleSync } from "./google-worker";
 import { isPublicHoliday } from "./holidays";
 import { meetingsOf } from "./meetings";
 import { describeGroup, eventsBetween, followedByMany, teachingWeek, type Semester } from "./schedule";
-import { addDays, daysBetween, mondayOf, nowLocal, occursInWeek, weekday } from "./time";
+import { addDays, daysBetween, mondayOf, nowLocal, occursInWeek, termEnd, weekday, weekEnd } from "./time";
 
 /**
  * What professors and administrators do. Every professor function takes the signed-in
@@ -68,8 +68,6 @@ export interface RosterStudent {
   /** The class's timetable entries the student attends. */
   entryIds: number[];
 }
-
-const termEnd = (s: Semester) => (s.examEnd && s.examEnd > s.endDate ? s.examEnd : s.endDate);
 
 /** The running term and those still to come. A class of a finished one opens nothing. */
 const live = (s: Semester) => s.isCurrent || termEnd(s) >= nowLocal().date;
@@ -181,7 +179,7 @@ export function publishedSessions(cls: Pick<TeachingClass, "courseKey" | "groupI
   const sessions: PublishedSession[] = [];
   for (let date = first; date <= last; date = addDays(date, 1)) {
     if (isPublicHoliday(date)) continue;
-    const n = date <= semester.endDate ? teachingWeek(semester, date) : null;
+    const n = date <= weekEnd(semester.endDate) ? teachingWeek(semester, date) : null;
     for (const entry of rows) {
       if (entry.day !== weekday(date) || !occursInWeek(entry.weeks, n, mondayOf(date))) continue;
       sessions.push({
@@ -383,7 +381,7 @@ export function changeSession(professor: User, assignmentId: number, input: Sess
   if (elsewhere.length) throw new TeachingError("slot", elsewhere.map((s) => s.name));
 
   const shift = input.to ? daysBetween(input.date, input.to.date) : 0;
-  const teaches = (date: string) => date <= cls.semester.endDate && teachingWeek(cls.semester, date) !== null;
+  const teaches = (date: string) => date <= weekEnd(cls.semester.endDate) && teachingWeek(cls.semester, date) !== null;
   // Following dates keep their own published room and length unless the professor chose others.
   const given = clean(input.to?.room, 100);
   const room = following && given === chosen.room ? null : given;

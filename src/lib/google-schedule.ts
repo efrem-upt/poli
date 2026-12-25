@@ -2,11 +2,11 @@ import "server-only";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { googleEventLinks, googleExceptions, occurrenceOverrides } from "@/db/schema";
-import type { CalendarFields } from "./calendar-types";
+import type { CalendarFields, CalendarTime, GoogleEvent } from "./calendar-types";
 import { isProfessorUid } from "./class-changes";
-import { calendarSlices, campusDate, occurrenceKey, timingOf } from "./calendar-timing";
+import { calendarSlices, campusDate, hasOccurrence, occurrenceKey, timingOf } from "./calendar-timing";
 import type { CalEvent } from "./schedule";
-import { addDays, mondayOf } from "./time";
+import { addDays, formatMinutes, mondayOf } from "./time";
 
 function sourceUid(e: CalEvent) {
   // What a professor set has an identity of its own, apart from the weekly series.
@@ -20,10 +20,25 @@ function sourceUid(e: CalEvent) {
   return "group-" + e.groupEventId;
 }
 
+/** The occurrence a class or event is, as Google's original start times name it. */
+const startKey = (e: CalEvent) => e.occurrence ?? occurrenceKey({ dateTime: e.date + "T" + formatMinutes(e.startMin) });
+
 function applyText(event: CalEvent, fields: Partial<CalendarFields>): CalEvent {
   return { ...event, privateCalendarEdit: event.privateCalendarEdit || fields.summary !== undefined || fields.location !== undefined || fields.description !== undefined, ...(fields.summary !== undefined ? { title: fields.summary, abbr: null } : {}),
     ...(fields.location !== undefined ? { room: fields.location || null, place: null, campusRoom: undefined } : {}),
     ...(fields.description !== undefined ? { note: fields.description || null } : {}) };
+}
+
+/**
+ * The text a single date was given of its own. Google copies the rest from the series, so what is
+ * still as Poli published it stays as Poli shows it.
+ */
+export function instanceText(event: GoogleEvent, published: CalendarFields) {
+  const own: Partial<CalendarFields> = {};
+  for (const key of ["summary", "location", "description"] as const) {
+    if (event[key] !== undefined && event[key] !== published[key]) own[key] = event[key];
+  }
+  return own;
 }
 
 function groupBy<T>(items: T[], key: (item: T) => string) {
@@ -56,12 +71,40 @@ export function resetGoogleClass(userId: string, entryId?: number, onlyHidden = 
         tx.delete(googleEventLinks).where(where).run();
         changed = true;
       } else if (!onlyHidden && link.overrides && Object.keys(link.overrides).length) {
-        tx.update(googleEventLinks).set({ base: { ...link.base, ...link.overrides }, overrides: null, pending: null }).where(where).run();
+        // As in supersedeGoogleMove, a write awaiting its answer is not forgotten.
+        tx.update(googleEventLinks).set({ base: { ...link.base, ...link.overrides }, overrides: null }).where(where).run();
         changed = true;
       }
     }
   });
   return changed;
+}
+
+/**
+ * A weekly move saved in Poli replaces the time or room the student gave that class in Google.
+ * What Google holds becomes the baseline, so the next sync writes Poli's over it.
+ */
+export function supersedeGoogleMove(userId: string, entryId: number,
+  /** `room` is left out when the move did not set one. */
+  move: { time: boolean; room?: string | null }) {
+  const where = and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.uid, "entry-" + entryId));
+  const link = getDb().select().from(googleEventLinks).where(where).get();
+  if (!link?.overrides) return;
+  const overrides = { ...link.overrides };
+  const base = { ...link.base };
+  if (move.time && overrides.timing) {
+    base.timing = overrides.timing;
+    delete overrides.timing;
+  }
+  // The editor sends back the room it showed, so only another room replaces the one from Google.
+  if (move.room !== undefined && overrides.location !== undefined && (move.room ?? "") !== overrides.location) {
+    base.location = overrides.location;
+    delete overrides.location;
+  }
+  if (Object.keys(overrides).length === Object.keys(link.overrides).length) return;
+  // A write still awaiting its answer stays on record: forgotten, what Google accepted of it
+  // would read as the student's own edit in Google and undo this move.
+  getDb().update(googleEventLinks).set({ base, overrides }).where(where).run();
 }
 
 /** Academic data and RSVPs are shared. Google edits are applied to this student's view only. */
@@ -89,6 +132,13 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
     const template = (date: string) => native[0] ?? readOriginal(date, date).find(e => sourceUid(e) === link.uid)
       ?? readOriginal(campusDate(link.base.timing.start), addDays(campusDate(link.base.timing.start), 34)).find(e => sourceUid(e) === link.uid);
     const excluded = new Set(changes.map(x => occurrenceKey(x.event.originalStartTime!)));
+    // A date edited in Google is shown only while the series still meets then: after a move the
+    // class would otherwise appear twice. The row is kept, so moving back brings the edit back.
+    const stillMeets = (original: CalendarTime) => {
+      if (edits.timing) return hasOccurrence(edits.timing, original);
+      const date = campusDate(original);
+      return readOriginal(date, date).some(e => sourceUid(e) === link.uid && startKey(e) === occurrenceKey(original));
+    };
     const result: CalEvent[] = [];
     if (edits.timing) {
       const original = template(campusDate(link.base.timing.start));
@@ -103,8 +153,7 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
       }
     } else {
       for (const event of native) {
-        const key = event.occurrence ?? occurrenceKey({ dateTime: event.date + "T" + String(Math.floor(event.startMin / 60)).padStart(2, "0") + ":" + String(event.startMin % 60).padStart(2, "0") });
-        if (!excluded.has(key)) result.push(applyText({ ...event, moved: event.moved || !!edits.summary || !!edits.location || !!edits.description }, edits));
+        if (!excluded.has(startKey(event))) result.push(applyText({ ...event, moved: event.moved || !!edits.summary || !!edits.location || !!edits.description }, edits));
       }
     }
     for (const { event } of changes) {
@@ -115,10 +164,12 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
       const original = template(originalDate);
       if (!original || (original.entryId && replaced(original.entryId, originalDate))) continue;
       if (movedOnce.has(link.uid + "|" + mondayOf(originalDate))) continue;
+      if (!stillMeets(event.originalStartTime!)) continue;
+      const text = { ...edits, ...instanceText(event, link.base) };
       for (const slice of slices) {
         result.push(applyText({ ...original, ...slice, originalDate: undefined, privateCalendarEdit: true,
           attendanceOccurrence: original.personalEditor?.pattern || edits.timing?.recurrence?.length ? occurrenceKey(event.originalStartTime!) : originalDate,
-          moved: original.moved, id: "google:" + event.id + ":" + slice.date }, { ...edits, summary: event.summary, location: event.location, description: event.description }));
+          moved: original.moved, id: "google:" + event.id + ":" + slice.date }, text));
       }
     }
     groups.set(link.uid, result);

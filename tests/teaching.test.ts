@@ -346,6 +346,13 @@ describe("edge cases", () => {
     imported();
     expect(labs(ana)).toEqual([]);
   });
+
+  it("links the notice of a change on the Saturday of the last teaching week", () => {
+    getDb().update(entries).set({ day: 6 }).where(eq(entries.id, labId)).run();
+    // The semester ends on Friday 22 January.
+    move(null, 840, { date: "2027-01-23", to: "2027-01-23" });
+    expect(teachingNotices(ana, "en").map((n) => n.href)).toEqual([expect.stringContaining(`event=e%3A${labId}%3A2027-01-23`)]);
+  });
 });
 
 /** As the faculties publish it: a lab of each group's own, and lab slots open to the whole year. */

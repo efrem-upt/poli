@@ -6,9 +6,11 @@ import { contacts } from "@/i18n/messages/contacts";
 import { acceptedScheduleContacts, type ScheduleContact } from "./contacts";
 import { sharedEventsFor, tentativeTimesFor } from "./group-events";
 import { describeGroup, eventsBetween, type CalEvent, type FreeSlot } from "./schedule";
-import { addDays, capitalize, mondayOf, nowLocal } from "./time";
+import { addDays, busyEnd, capitalize, mondayOf, nowLocal } from "./time";
 
 type ContactEvent = FreeSlot & {
+  /** Set on a merged block that keeps someone busy past its published end. */
+  busyUntil?: number;
   title: string;
   kind: CalEvent["kind"] | "busy";
   room: string | null;
@@ -54,7 +56,10 @@ export function contactEvents(
   for (const event of events) {
     const last = blocks.at(-1);
     if (last && last.kind === "busy" && event.kind === "busy" && last.date === event.date && event.startMin <= last.endMin) {
+      // A commitment with no published end still counts in the block that swallows it.
+      const until = Math.max(busyEnd(last), busyEnd(event));
       last.endMin = Math.max(last.endMin, event.endMin);
+      if (until > busyEnd(last)) last.busyUntil = until;
     } else {
       blocks.push(event);
     }
@@ -69,7 +74,7 @@ export type ContactStatus =
 function statusAt(events: ContactEvent[], minute: number): ContactStatus {
   let state: "free" | "busy" = "free";
   for (const event of events) {
-    if (minute < event.startMin || minute >= event.endMin) continue;
+    if (minute < event.startMin || minute >= busyEnd(event)) continue;
     if (event.kind !== "busy") return { state: "activity", kind: event.kind, title: event.title, room: event.room };
     state = "busy";
   }

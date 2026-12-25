@@ -1,10 +1,12 @@
 import "server-only";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
-import { entries, entryGroups, groups, specializations, type EntryKind } from "@/db/schema";
+import { entries, entryGroups, groups, specializations, userExtraCourses, type EntryKind } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
+import { courseMatcher } from "./assistant/course-match";
 import type { User } from "./auth";
 import { changesBySession, groupsOfEntries, outranks, teachingRows } from "./class-changes";
+import { googleHiddenClasses } from "./google-schedule";
 import { holidaysBetween, isPublicHoliday, type PublicHoliday } from "./holidays";
 import { meetingsOf } from "./meetings";
 import {
@@ -21,7 +23,7 @@ import {
   type CalEvent,
   type Semester,
   type WeekEntry, needsSlot } from "./schedule";
-import { addDays, isDatedMeeting, mondayOf, nowLocal, occursInWeek, weekday } from "./time";
+import { addDays, isDatedMeeting, mondayOf, nowLocal, occursInWeek, termEnd, weekday, weekEnd } from "./time";
 
 /**
  * Answers the two questions first-year students get wrong from the grid:
@@ -31,15 +33,6 @@ import { addDays, isDatedMeeting, mondayOf, nowLocal, occursInWeek, weekday } fr
 
 /** Activities held in small groups, which are the ones that alternate by week. */
 export const PRACTICAL_KINDS: EntryKind[] = ["lab", "seminar", "project"];
-
-const fold = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").trim();
-
-/** Whether a free-text course name or acronym means this timetable entry. */
-export function courseMatches(e: Pick<WeekEntry, "title" | "abbr">, query: string): boolean {
-  const q = fold(query);
-  if (!q) return false;
-  return [fold(e.title), fold(e.abbr ?? "")].some((n) => n && (n === q || n.includes(q) || (q.length > 3 && q.includes(n) && n.length > 2)));
-}
 
 export interface WeekInfo {
   monday: string;
@@ -114,9 +107,10 @@ export function nextOccurrence(
   let next: string | null = null;
   for (const [i, monday] of mondays.entries()) {
     const original = addDays(monday, e.day - 1);
-    if (!dated && (original < semester.startDate || original > semester.endDate || !occursInWeek(e.weeks, i + 1, monday))) continue;
+    if (!dated && (original < semester.startDate || original > weekEnd(semester.endDate) || !occursInWeek(e.weeks, i + 1, monday))) continue;
     const set = professor.get(monday);
-    const date = set !== undefined ? set : moves.find((move) => move.date === original)?.newDate ?? original;
+    // A one-week move belongs to its week, whatever day the weekly class is on now.
+    const date = set !== undefined ? set : moves.find((move) => mondayOf(move.date) === monday)?.newDate ?? original;
     if (date && date >= from && (!next || date < next) && !isPublicHoliday(date)) next = date;
   }
   return next;
@@ -149,8 +143,10 @@ export function practicalsInWeek(
     ...[...changed.replaced].map((key) => key.split("|")).filter(([id]) => +id === entryId).map(([, monday]) => [monday, null] as const),
     ...changed.moved.filter((m) => m.entry.id === entryId).map((m) => [mondayOf(m.change.date), m.change.newDate] as const),
   ]);
+  // A class the student deleted in Google is not one that skips this week: it has no next date either.
+  const deleted = new Set(googleHiddenClasses(user.id));
   const skipped = studentWeek(user, semester)
-    .filter((e) => wanted.has(e.kind) && !runningIds.has(e.entryId))
+    .filter((e) => wanted.has(e.kind) && !runningIds.has(e.entryId) && !deleted.has(e.entryId))
     .map((e) => ({
       entryId: e.entryId,
       title: e.title,
@@ -211,18 +207,33 @@ export type MakeupOutcome =
  */
 export function makeupSessions(
   user: Pick<User, "id" | "facultyId" | "specializationId" | "year" | "groupId">,
-  query: { course: string; kind?: EntryKind; missedOn?: string; from: string; to: string },
+  query: { course: string; courseId?: number; kind?: EntryKind; missedOn?: string; from: string; to: string },
   limit = 12,
 ): MakeupOutcome {
   const semester = currentSemester();
   if (!semester) return { ok: false, reason: "no-semester" };
   if (!user.groupId) return { ok: false, reason: "no-group" };
 
-  // Match against everything the group has, so a hidden or skipped lab can still be made up.
-  const everything = groupWeek(user.groupId, semester, { includeOptions: true });
-  let mine = everything.filter((e) => courseMatches(e, query.course) && (query.kind ? e.kind === query.kind : PRACTICAL_KINDS.includes(e.kind)));
+  // Match against everything the group has, so a hidden or skipped lab can still be made up,
+  // and for each course added from another group, what that group has of it.
+  const ownWeek = groupWeek(user.groupId, semester, { includeOptions: true });
+  const ownCourses = new Set(ownWeek.map((e) => e.courseId));
+  const addedWeek = getDb().select().from(userExtraCourses).where(eq(userExtraCourses.userId, user.id)).all()
+    .filter((x) => !ownCourses.has(x.courseId))
+    .flatMap((x) => groupWeek(x.groupId, semester, { includeOptions: true }).filter((e) => e.courseId === x.courseId));
+  const followed = [...ownWeek, ...addedWeek];
+  // The button also says which course it is. A typed name is matched, and a course named in full
+  // wins over one whose name merely contains it ("Fizică", "Chimie fizică").
+  const named = followed.some((e) => e.courseId === query.courseId)
+    ? (e: WeekEntry) => e.courseId === query.courseId
+    : courseMatcher(query.course, followed);
+  let mine = followed.filter((e) => named(e) && (query.kind ? e.kind === query.kind : PRACTICAL_KINDS.includes(e.kind)));
   if (!query.kind && mine.some((e) => e.kind === "lab")) mine = mine.filter((e) => e.kind === "lab");
   if (!mine.length) return { ok: false, reason: "not-found" };
+  // A retake can have the very name of one of this year's courses: then the group's own is meant.
+  if (new Set(mine.map((e) => e.title.toLowerCase())).size === 1 && mine.some((e) => ownCourses.has(e.courseId))) {
+    mine = mine.filter((e) => ownCourses.has(e.courseId));
+  }
   const distinct = new Map(mine.map((e) => [`${e.courseId}|${e.kind}`, e]));
   if (distinct.size > 1) {
     return { ok: false, reason: "ambiguous", candidates: [...distinct.values()].map((e) => ({ title: e.title, abbr: e.abbr, kind: e.kind })) };
@@ -233,7 +244,7 @@ export function makeupSessions(
   if (query.missedOn) {
     const missedOn = query.missedOn;
     if (!eventsBetween(user, missedOn, missedOn).some(sameActivity)) {
-      const end = semester.examEnd ?? semester.endDate;
+      const end = termEnd(semester);
       const dates = eventsBetween(user, semester.startDate, end).filter(sameActivity).map((e) => e.date);
       // A one-off move can put the nearest real session outside the published term.
       const outsideTerm = new Set([...occurrenceMoves(user.id).values()]
@@ -272,7 +283,7 @@ export function makeupSessions(
   const from = query.from < now.date ? now.date : query.from;
   const myEvents = query.to >= from ? eventsBetween(user, from, query.to) : [];
   const occursOn = (e: { day: number; weeks: string }, date: string) =>
-    e.day === weekday(date) && occursInWeek(e.weeks, date >= semester.startDate && date <= semester.endDate ? teachingWeek(semester, date) : null, mondayOf(date));
+    e.day === weekday(date) && occursInWeek(e.weeks, date >= semester.startDate && date <= weekEnd(semester.endDate) ? teachingWeek(semester, date) : null, mondayOf(date));
 
   const own = myEvents.filter(sameActivity).map(({ date, startMin, endMin, room }) => ({ date, startMin, endMin, room }));
   // What professors set for whole groups: such a session is no longer where the timetable says.

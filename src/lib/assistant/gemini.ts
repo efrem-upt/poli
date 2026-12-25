@@ -7,8 +7,8 @@ import { assistant } from "@/i18n/messages/assistant";
 import type { User } from "../auth";
 import { parseChoices, parsePreview } from "./choices";
 import { parseReplyCard } from "./reply-card";
-import { SYSTEM_PROMPT, contextLine, type AssistantChunk } from "./prompt";
-import { modelText } from "./toolkit";
+import { SYSTEM_PROMPT, contextLine, previewNote, type AssistantChunk } from "./prompt";
+import { doneSoFar, modelText } from "./toolkit";
 import { TOOLS, runTool, type ToolContext } from "./tools";
 
 /**
@@ -74,11 +74,7 @@ export function historyFor(userId: string, current: string, limit = HISTORY_MESS
       if (card) text += `\n[Lookup shown with this reply, as it was at the time: ${JSON.stringify(card)}]`;
     }
     if (choices) text += `\n[Buttons shown: ${choices.map((c) => `${JSON.stringify(modelText(c.label, 80))} sends ${JSON.stringify(modelText(c.reply, 300))}`).join("; ")}]`;
-    if (preview) {
-      const title = JSON.stringify(modelText(preview.title, 120));
-      const change = preview.action === "add" ? `add ${title}` : `move ${title} from ${preview.from?.date} ${preview.from?.start}–${preview.from?.end}`;
-      text += `\n[Preview shown: ${change} to ${preview.weekly ? "every week from " : ""}${preview.date} ${preview.start}–${preview.end}; ${preview.status === "accepted" ? "the student accepted it and it is saved" : "not accepted yet"}]`;
-    }
+    if (preview) text += `\n${previewNote(preview)}`;
     const role = row.role === "assistant" ? "model" : "user";
     const previous = contents.at(-1);
     // Turns must alternate; merge any run of same-role messages.
@@ -139,6 +135,8 @@ export async function* askGemini(
   // Whether the student already has an answer: Gemini often replies and shows buttons in
   // one turn, then has nothing to add once the buttons are acknowledged.
   let answered = false;
+  // An apology for not finishing still has to say what the tools already did.
+  const gaveUp = (why: string) => [doneSoFar(ctx), why].filter(Boolean).join(" ");
   for (let step = 0; step < MAX_STEPS; step++) {
     const response = await client.models.generateContent({ model: geminiModel(), contents, config });
     const candidate = response.candidates?.[0];
@@ -158,7 +156,7 @@ export async function* askGemini(
       if (!answered) {
         ctx.card = undefined;
         const reason = response.promptFeedback?.blockReason ?? candidate?.finishReason ?? "no answer";
-        yield { type: "text", text: t.stopped(String(reason).toLowerCase()) };
+        yield { type: "text", text: gaveUp(t.stopped(String(reason).toLowerCase())) };
       }
       return;
     }
@@ -173,5 +171,5 @@ export async function* askGemini(
     contents.push({ role: "user", parts: results });
   }
   ctx.card = undefined;
-  yield { type: "text", text: t.tooManySteps };
+  yield { type: "text", text: gaveUp(t.tooManySteps) };
 }

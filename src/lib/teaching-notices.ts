@@ -10,7 +10,7 @@ import { kindLabel } from "./kinds";
 import { meetingsOf } from "./meetings";
 import type { NotificationLink } from "./notification-timing";
 import { followedClasses, optedOut, professorChanges, studentWeek, type Semester } from "./schedule";
-import { addDays, capitalize, formatDate, formatMinutes, localInstant, nowLocal } from "./time";
+import { addDays, capitalize, formatDate, formatMinutes, localInstant, nowLocal, weekEnd } from "./time";
 
 /** Something a professor changed or added that reaches this student and is still ahead. */
 export interface TeachingNotice extends NotificationLink {
@@ -64,7 +64,8 @@ export function teachingNotices(user: User, locale: Locale, at: Date = new Date(
     const dates = [change.date, change.newDate].sort();
     const first = dates.find((d) => d >= today);
     if (!first) continue;
-    const term = terms.find((s) => change.date >= s.startDate && change.date <= s.endDate);
+    // The semester ends on a Friday, and a Saturday class still belongs to it.
+    const term = terms.find((s) => change.date >= s.startDate && change.date <= weekEnd(s.endDate));
     let entryId: number | undefined;
     if (term) {
       let view = views.get(term.id);

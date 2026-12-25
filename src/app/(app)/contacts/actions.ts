@@ -1,7 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { eventGuestCookieName } from "@/app/join/[token]/guest-cookie";
 import type { FormResult } from "@/components/InvitationForm";
 import { getLocale, getT } from "@/i18n/server";
 import { requireOnboardedUser } from "@/lib/auth";
@@ -53,8 +55,10 @@ export async function rsvpAction(eventId: string, _previous: FormResult, form: F
   const user = await requireOnboardedUser();
   const response = form.get("response");
   if (response !== "accepted" && response !== "declined") return { error: (await getT()).contacts.errors.chooseResponse };
+  // Someone who joined this event as a guest in this browser keeps one seat.
+  const guestKey = (await cookies()).get(eventGuestCookieName(eventId))?.value;
   try {
-    respondToEvent({ eventId }, { userId: user.id }, response);
+    respondToEvent({ eventId }, { userId: user.id, guestKey }, response);
   } catch (error) { return invitationFailure(error, await getLocale()); }
   revalidatePath(`/contacts/events/${eventId}`);
   revalidatePath("/contacts");

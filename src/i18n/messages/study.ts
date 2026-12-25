@@ -1,3 +1,5 @@
+import { plural } from "../config";
+
 /** Texts for study planning: the exam study plan, labs this week and make-up sessions. */
 const en = {
   plan: {
@@ -91,7 +93,8 @@ const ro: typeof en = {
       examOn: (when: string) => `Examen ${when}`,
       alsoOn: (dates: string) => `Examenul se mai ține și pe ${dates}`,
       hours: (h: number) => `${h} h`,
-      short: (planned: number, wanted: number) => `Doar ${planned} din ${wanted} reprize încap înainte de acest examen.`,
+      short: (planned: number, wanted: number) =>
+        `Doar ${planned} din ${wanted} ${plural("ro", wanted, { one: "repriză", few: "reprize", other: "de reprize" })} ${planned === 1 ? "încape" : "încap"} înainte de acest examen.`,
       options: "Opțiuni",
       hoursPerExam: "Ore pe examen",
       blocksPerDay: "Reprize pe zi",

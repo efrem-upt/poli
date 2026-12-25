@@ -143,6 +143,7 @@ const en = {
     movedByProfessor: (name: string) => `This class can’t be hidden yet: ${name} moved an upcoming session of it for your group, and hiding the class would remove that session too.`,
     endAfterStart: "The end time must be after the start time.",
     dateOrDay: "Pick a date or a weekday.",
+    repeatDate: "This series can’t start on that date because of its repeat pattern. Choose another date, or change the pattern in Google Calendar.",
   },
 };
 
@@ -288,6 +289,7 @@ const ro: typeof en = {
     movedByProfessor: (name: string) => `Ora aceasta nu poate fi ascunsă încă: ${name} a mutat o ședință viitoare a ei pentru grupa ta, iar ascunderea ar elimina și acea ședință.`,
     endAfterStart: "Ora de sfârșit trebuie să fie după ora de început.",
     dateOrDay: "Alege o dată sau o zi a săptămânii.",
+    repeatDate: "Seria nu poate începe la această dată din cauza regulii de repetare. Alege altă dată sau schimbă regula în Google Calendar.",
   },
 };
 

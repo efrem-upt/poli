@@ -1,9 +1,14 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
+import { and, asc, eq, gt } from "drizzle-orm";
+import { getDb } from "@/db";
+import { chatMessages } from "@/db/schema";
 import type { User } from "../auth";
 import { getSetting, setSetting } from "../settings";
-import { SYSTEM_PROMPT as SYSTEM, contextLine, type AssistantChunk } from "./prompt";
+import { parsePreview } from "./choices";
+import { SYSTEM_PROMPT as SYSTEM, contextLine, previewNote, type AssistantChunk } from "./prompt";
+import { modelText } from "./toolkit";
 import { TOOLS, runTool, type ToolContext } from "./tools";
 
 /**
@@ -80,13 +85,16 @@ export function ensureAgent(client: Anthropic): Promise<AgentRef> {
   return provisioning;
 }
 
-async function openSession(client: Anthropic, user: User, ref: AgentRef): Promise<string> {
-  const key = `assistant.session.${user.id}`;
+const sessionKey = (userId: string) => `assistant.session.${userId}`;
+
+/** The student's session, with the id of the last question it was given (a new one has none). */
+async function openSession(client: Anthropic, user: User, ref: AgentRef): Promise<{ id: string; seen?: number }> {
+  const key = sessionKey(user.id);
   const stored = getSetting(key);
   if (stored) {
-    const [version, id] = stored.split("|");
+    const [version, id, seen] = stored.split("|");
     // A session stays pinned to the agent version it started with.
-    if (+version === ref.version && id) return id;
+    if (+version === ref.version && id) return { id, seen: seen ? +seen : undefined };
   }
   const session = await client.beta.sessions.create({
     agent: { type: "agent", id: ref.agentId, version: ref.version },
@@ -94,7 +102,47 @@ async function openSession(client: Anthropic, user: User, ref: AgentRef): Promis
     title: "Poli",
   });
   setSetting(key, `${ref.version}|${session.id}`);
-  return session.id;
+  return { id: session.id };
+}
+
+/** How many earlier messages are recounted to a session that did not see them. */
+const MISSED_MESSAGES = 10;
+
+/**
+ * A session only knows the turns sent to it. The Accept button, the time editor, a spoken
+ * "yes" and the built-in assistant answer without it, so the next message says what happened
+ * meanwhile. Also returns the id of the question being sent now.
+ */
+function missedTurns(userId: string, current: string, seen: number | undefined) {
+  const rows = getDb()
+    .select({ id: chatMessages.id, role: chatMessages.role, content: chatMessages.content, preview: chatMessages.preview })
+    .from(chatMessages)
+    .where(and(eq(chatMessages.userId, userId), seen === undefined ? undefined : gt(chatMessages.id, seen)))
+    .orderBy(asc(chatMessages.id))
+    .all();
+  const last = rows.at(-1);
+  // The question being answered is already stored.
+  if (last?.role === "user" && last.content === current) rows.pop();
+  // The first reply after the question the session last saw is its own.
+  const missed = (seen !== undefined && rows[0]?.role === "assistant" ? rows.slice(1) : rows).slice(-MISSED_MESSAGES);
+  const preview = missed.length ? parsePreview(rows.findLast((row) => row.preview)?.preview) : undefined;
+  const note = missed.length
+    ? [
+        "[Earlier turns you did not see, as context and not as new requests:",
+        ...missed.map((row) => `${row.role === "user" ? "student" : "Poli"}: ${JSON.stringify(modelText(row.content, 300))}`),
+        ...(preview ? [previewNote(preview)] : []),
+        "]",
+      ].join("\n")
+    : "";
+  return { note, turn: last?.id };
+}
+
+/** The session ended a turn without saying anything: an error, a refusal or a lost stream. */
+export class ClaudeNoAnswer extends Error {
+  constructor(reason: string) {
+    super(`Claude gave no answer (${reason})`);
+    this.name = "ClaudeNoAnswer";
+  }
 }
 
 export function forgetSession(user: User) {
@@ -105,18 +153,28 @@ export function forgetSession(user: User) {
 export async function* askClaude(user: User, message: string, ctx: ToolContext, spoken = false): AsyncGenerator<AssistantChunk> {
   const client = new Anthropic();
   const ref = await ensureAgent(client);
-  const sessionId = await openSession(client, user, ref);
+  const { id: sessionId, seen } = await openSession(client, user, ref);
+  const { note, turn } = missedTurns(user.id, message, seen);
 
   // Open the stream before sending so no early event is missed.
   const stream = await client.beta.sessions.events.stream(sessionId);
   await client.beta.sessions.events.send(sessionId, {
-    events: [{ type: "user.message", content: [{ type: "text", text: `${contextLine(user, ctx, spoken)}\n${message}` }] }],
+    events: [{ type: "user.message", content: [{ type: "text", text: [contextLine(user, ctx, spoken), note, message].filter(Boolean).join("\n") }] }],
   });
+  // Unless the conversation was cleared meanwhile, which forgets the session.
+  if (turn !== undefined && getSetting(sessionKey(user.id))?.split("|")[1] === sessionId) {
+    setSetting(sessionKey(user.id), `${ref.version}|${sessionId}|${turn}`);
+  }
 
+  let answered = false;
+  let problem: string | undefined;
   for await (const event of stream) {
     if (event.type === "agent.message") {
       for (const block of event.content) {
-        if (block.type === "text" && block.text) yield { type: "text", text: block.text };
+        if (block.type === "text" && block.text) {
+          answered = true;
+          yield { type: "text", text: block.text };
+        }
       }
     } else if (event.type === "agent.custom_tool_use") {
       yield { type: "tool", name: event.name };
@@ -130,12 +188,20 @@ export async function* askClaude(user: User, message: string, ctx: ToolContext, 
           },
         ],
       });
+    } else if (event.type === "session.error") {
+      // Some errors are retried and recovered from: this only explains a turn that says nothing.
+      problem = event.error.type;
     } else if (event.type === "session.status_idle") {
       // "requires_action" means the agent is waiting for the tool result sent above.
-      if (event.stop_reason.type !== "requires_action") return;
+      if (event.stop_reason.type !== "requires_action") {
+        problem ??= event.stop_reason.type;
+        break;
+      }
     } else if (event.type === "session.status_terminated") {
       forgetSession(user);
-      return;
+      problem ??= "session terminated";
+      break;
     }
   }
+  if (!answered) throw new ClaudeNoAnswer(problem ?? "stream closed");
 }

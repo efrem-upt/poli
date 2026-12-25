@@ -6,7 +6,7 @@ import type { Locale } from "@/i18n/config";
 import { study } from "@/i18n/messages/study";
 import type { User } from "./auth";
 import { eventsBetween, examsForUser, freeSlots } from "./schedule";
-import { addDays, nowLocal, weekday } from "./time";
+import { addDays, busyEnd, nowLocal, weekday } from "./time";
 
 /**
  * The exam study planner. It works backwards: starting from the last exam, each exam
@@ -178,12 +178,12 @@ export function upcomingExams(user: User, extra: StudyRequest["extraExams"] = []
     const group = own ? `professor:${id}:${x.date}` : id;
     const first = sittings.get(group);
     if (!first) {
-      sittings.set(group, { key: x.key, course: x.courseName, date: x.date, startMin: x.startMin, endMin: x.endMin > x.startMin ? x.endMin : x.startMin + 120, alsoOn: [] });
+      sittings.set(group, { key: x.key, course: x.courseName, date: x.date, startMin: x.startMin, endMin: busyEnd(x), alsoOn: [] });
     } else if (x.date !== first.date && !first.alsoOn!.includes(x.date)) {
       first.alsoOn!.push(x.date);
     } else if (x.date === first.date) {
       // Several shifts on the day: keep the whole span busy, since the student's shift is not known.
-      first.endMin = Math.max(first.endMin, x.endMin > x.startMin ? x.endMin : x.startMin + 120);
+      first.endMin = Math.max(first.endMin, busyEnd(x));
     }
   }
   const published = [...sittings.values()];
@@ -191,7 +191,7 @@ export function upcomingExams(user: User, extra: StudyRequest["extraExams"] = []
     .filter((x) => x.course.trim() && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && x.date >= today && !listed.has(slug(x.course)))
     .map((x) => {
       const startMin = x.startMin ?? 9 * 60;
-      return { key: `manual:${slug(x.course)}-${x.date}`, course: x.course.trim().slice(0, 100), date: x.date, startMin, endMin: startMin + 120 };
+      return { key: `manual:${slug(x.course)}-${x.date}`, course: x.course.trim().slice(0, 100), date: x.date, startMin, endMin: busyEnd({ startMin, endMin: startMin }) };
     });
   return [...published, ...manual].sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }

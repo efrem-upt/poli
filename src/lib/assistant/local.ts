@@ -1,17 +1,18 @@
 import "server-only";
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { chatMessages, personalEvents } from "@/db/schema";
+import { chatMessages, exams, personalEvents } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import { assistant } from "@/i18n/messages/assistant";
+import type { User } from "../auth";
 import type { PublicHoliday } from "../holidays";
 import { examAudience } from "../exam-audience";
 import { kindLabel } from "../kinds";
 import { practicalsToShow } from "../labs";
-import { currentSemester, studentWeek } from "../schedule";
-import { DAY_NAMES, addDays, dayName, formatDate, formatDateRange, mondayOf, nowLocal, weekday } from "../time";
+import { currentSemester, eventsBetween, studentWeek } from "../schedule";
+import { DAY_NAMES, addDays, dayName, formatDate, formatDateRange, formatMinutes, mondayOf, nowLocal, weekday } from "../time";
 import { runTool, type ToolContext } from "./tools";
-import { isDate, parseClock } from "./toolkit";
+import { isDate, parseClock, studentCourses } from "./toolkit";
 
 /**
  * Built-in assistant used when no Claude credentials are configured. It recognises a
@@ -22,14 +23,17 @@ import { isDate, parseClock } from "./toolkit";
 const fold = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 
 const DAY_WORDS: Array<[RegExp, number]> = [
-  [/\b(monday|luni)\b/, 1],
-  [/\b(tuesday|marti)\b/, 2],
-  [/\b(wednesday|miercuri)\b/, 3],
-  [/\b(thursday|joi)\b/, 4],
-  [/\b(friday|vineri)\b/, 5],
+  [/\b(monday|luni|lunea)\b/, 1],
+  [/\b(tuesday|marti|martea)\b/, 2],
+  [/\b(wednesday|miercuri|miercurea)\b/, 3],
+  [/\b(thursday|joi|joia)\b/, 4],
+  [/\b(friday|vineri|vinerea)\b/, 5],
   [/\b(saturday|sambata)\b/, 6],
   [/\b(sunday|duminica)\b/, 7],
 ];
+const NEXT_WEEK = /\b(?:next week|saptamana (?:viitoare|urmatoare))\b/;
+/** The Romanian weekdays, with and without the article. */
+const WEEKDAY = "luni|lunea|marti|martea|miercuri|miercurea|joi|joia|vineri|vinerea|sambata|duminica";
 
 /** Short words of Romanian and English that are also course acronyms at UPT. */
 const EVERYDAY_WORDS = new Set(["am", "an", "as", "at", "be", "ce", "de", "do", "et", "in", "is", "it", "la", "pe", "sa", "se", "si", "to", "or", "on", "ai", "ag", "me", "my"]);
@@ -48,19 +52,96 @@ const MONTH = "ianuarie|january|ian|jan|februarie|february|feb|martie|march|mar|
 const MONTH_NUMBER: Array<[RegExp, number]> = [[/^(ian|jan)/, 1], [/^feb/, 2], [/^mar/, 3], [/^apr/, 4], [/^ma[iy]/, 5], [/^(iun|jun)/, 6],
   [/^(iul|jul)/, 7], [/^aug/, 8], [/^sep/, 9], [/^oct/, 10], [/^no[iv]/, 11], [/^dec/, 12]];
 
-/** "30 noiembrie", "1 dec", "November 30", "30.11": that day, this year or the next if it has passed by more than a month. */
+/** "noi 2" is "us two" and "mai 3" is "3 more": those months are only written after the day. */
+const MONTH_FIRST = MONTH.replace("|mai|", "|").replace("|noi|", "|");
+// The ways a date is written. A day is never the tail of a time such as "12.30 mai".
+const ISO_DATE = /\b\d{4}-\d{2}-\d{2}\b/g;
+const DAY_MONTH = new RegExp(`(?<![\\d.:])\\b(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+of)?\\s+(${MONTH})\\b(?:\\s+(20\\d\\d)\\b)?`, "g");
+const MONTH_DAY = new RegExp(`\\b(${MONTH_FIRST})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?![.:]\\d)(?:,?\\s+(20\\d\\d)\\b)?`, "g");
+const NUMERIC_DATE = /(?<![\d.:])\b(\d{1,2})[./](0?[1-9]|1[0-2])(?:[./](\d{4}))?\b/g;
+/** A study block's "(1/6)" and a group's "3.2" look like dates and are not. */
+const NOT_DATES = /\(\d{1,2}\/\d{1,2}\)|\b(?:semi)?(?:groups?|grup|grupa|grupei|grupele|grupelor)\s+(?:(?!(?:on|pe|at|la|din|in|from|to)\b)[a-z]{1,20}\.?\s+){0,2}(?:(?:anul|an|year)\s+\d\s+)?\d\.\d{1,2}\b/g;
+
+/** "la 9.10" and "at 10.05" are times; a date after those words reads otherwise ("la 14.01"). */
+const isTimeNotDate = (before: string, second: string, year: string | undefined) => !year && /^(?:05|10)$/.test(second) && /\b(?:at|la|ora)\s+$/.test(before);
+
+/** "30 noiembrie", "1 dec", "November 30", "30.11": that day, in the year that puts it nearest to now. */
 function calendarDate(text: string, today: string): string | undefined {
-  const named = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(${MONTH})\\b`).exec(text) ?? undefined;
-  const english = named ? undefined : new RegExp(`\\b(${MONTH})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b`).exec(text) ?? undefined;
-  const numeric = named || english ? undefined : /\b(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?\b/.exec(text) ?? undefined;
+  const named = [...text.matchAll(DAY_MONTH)][0];
+  const english = named ? undefined : [...text.matchAll(MONTH_DAY)][0];
+  const numeric = named || english ? undefined : [...text.matchAll(NUMERIC_DATE)].find((m) => !isTimeNotDate(text.slice(0, m.index), m[2], m[3]));
   const day = Number(named?.[1] ?? english?.[2] ?? numeric?.[1]);
   const month = numeric ? Number(numeric[2]) : MONTH_NUMBER.find(([re]) => re.test(named?.[2] ?? english?.[1] ?? ""))?.[1];
   if (!day || !month) return undefined;
   const at = (year: number) => `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  if (numeric?.[3]) return at(Number(numeric[3]));
+  const written = named?.[3] ?? english?.[3] ?? numeric?.[3];
+  if (written) return at(Number(written));
   const year = Number(today.slice(0, 4));
-  // A date named in January about "22 decembrie" is last month's; "12 ianuarie" asked in November is next year's.
-  return at(year) < addDays(today, -31) ? at(year + 1) : at(year);
+  const recent = addDays(today, -31);
+  // "22 decembrie" asked in January is last month's; "12 ianuarie" asked in November is next year's.
+  if (at(year - 1) >= recent) return at(year - 1);
+  return at(year) < recent ? at(year + 1) : at(year);
+}
+
+/** The text without its dates, so that a day number is read neither as a time nor as part of a title. */
+function withoutDates(text: string): string {
+  return text
+    .replace(/\b(?:(?:the )?day after tomorrow|poimaine|next week|this week|saptamana (?:asta|aceasta|viitoare|urmatoare))\b/g, " ")
+    .replace(new RegExp(`(?<=\\b(?:${WEEKDAY}) )(?:viitoare|urmatoare)\\b`, "g"), " ")
+    .replace(ISO_DATE, " ")
+    .replace(DAY_MONTH, " ")
+    .replace(MONTH_DAY, " ")
+    .replace(NUMERIC_DATE, (match, _day, second: string, year: string | undefined, offset: number, whole: string) =>
+      (isTimeNotDate(whole.slice(0, offset), second, year) ? match : " "));
+}
+
+/** The words for one activity of a course. An English "course" is the whole subject, so it is not one. */
+const KIND_WORDS: Array<[RegExp, "course" | "lab" | "seminar" | "project"]> = [
+  [/\b(?:lecture|lectures|curs|cursul|cursuri|cursurile)\b/, "course"],
+  [/\b(?:labs?|laborator\w*|laboratoare\w*)\b/, "lab"],
+  [/\b(?:seminar|seminars|seminarul|seminare|seminarele|seminarii|seminariile)\b/, "seminar"],
+  [/\b(?:project|proiect|proiectul|proiectele)\b/, "project"],
+];
+
+/** Where to look for a course's name in an exam question, and the words found there that are not one. */
+const EXAM_HINT = /\b(exams?|examen(?:e|ul|ele)?|test(?:ul)?|partial(?:ul)?|la|for|at|de|pentru)\s+(?=(?:(?:for|la|de|pentru|the|my|a|an|materia|disciplina|cursul|course|subject)\s+)*([a-z][a-z0-9]*))/g;
+/**
+ * "examenul de …", "exam for …": the word after these is the course asked about, even one the student
+ * does not have. Elsewhere ("am de recuperat", "at the moment") only a known course's name is one.
+ */
+const LEADS_TO_COURSE = /^(?:la|for|de|pentru)$/;
+const AFTER_EXAM = new RegExp(`\\b(?:${EXAM_WORDS})(?:\\s+(?:meu|mea|mele|mei))?\\s+$`);
+const NOT_A_COURSE = new RegExp(`^(?:${MONTH}|exams?|examen\\w*|tests?|teste(?:le)?|testul|partial(?:e|ul|ele)?|sesiune\\w*|session|lab|labs|laborator\\w*|laboratoare\\w*|seminar\\w*|proiect|proiectul|proiectele|project|lecture|lectures|final\\w*|marire|mariri|reexaminar\\w*|recuper\\w*|moment\\w*|toate|toti|tot|schedule|timetable|orar\\w*|date|dates|data|time|room|hall|sala|ora|orele|zi|ziua|day|week|month|saptaman\\w*|semester|semestr\\w*|summer|winter|vara|iarna|restant\\w*|group|grupa|grupei|semigrup\\w*|year|anul|an|faculty|facultate\\w*|university|universitate\\w*|course|cursul|curs|subject|materia|disciplina|the|my|me|a|o|un|una|unei|unui|any|all|some|each|fiecare|our|your|this|that|next|last|end|start|sfarsit\\w*|inceput\\w*|when|what|which|where|ce|cat|cate|care|meu|mea|mei|mele|nostru|noastra|held|tinut\\w*|on|at|in|pe|is|are|do|does|have|has|of|and|si|it|tomorrow|today|now|maine|azi|astazi|poimaine|acest\\w*|asta|urmato\\w*|viitor\\w*|dat|sustinut|trecut|promovat|invatat|pregatit)$`);
+
+/** A request for the way somewhere. */
+const WHERE = /\b(?:how do i get|how to get|directions|route|cum ajung|drumul|where(?: is|'s|’s| can i find)|unde(?: e| este| se afla| se tine| gasesc|-i))\b/;
+/** Asked like this, the answer is the next class, or the first one of the day named. */
+const THERE = /^(?:(?:there|acolo)\b.*|it|(?:next|urmato\w*|urmeaza)\b.*|.*\b(?:urmato\w*|urmeaza)|(?:next )?(?:class(?: ?room)?|classes|lecture(?: hall| room)?|lab(?: room)?|laborator\w*|seminar\w*|curs\w*|course|ora|orele)(?: (?:next|mea|meu))?)$/;
+/** "A204", "B2", "SPM S17": short letters and a number. */
+const ROOM_CODE = /^(?:[a-z]{1,5}[\s.-]?){0,2}\d{1,4}\s?[a-z]{0,3}$/;
+
+const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether a word names a course or an exam of the student's faculty: its acronym, or the start of a word of its title. */
+function namesCourse(word: string, user: User) {
+  const examined = user.facultyId
+    ? getDb().select({ title: exams.courseName, abbr: exams.courseAbbr }).from(exams).where(eq(exams.facultyId, user.facultyId)).all() : [];
+  return [...studentCourses(user), ...examined].some(({ title, abbr }) =>
+    fold(abbr ?? "") === word || (word.length >= 4 && fold(title).split(/[^a-z0-9]+/).some((part) => part.startsWith(word))));
+}
+
+/** Whether the request names one of the student's own events by more than the course in its title. */
+function namesOwnEvent(q: string, userId: string, course: { title: string; abbr: string | null } | undefined) {
+  const plain = (s: string) => ` ${fold(s).replace(/[^a-z0-9]+/g, " ").trim()} `;
+  const asked = plain(q);
+  return getDb().select({ title: personalEvents.title }).from(personalEvents).where(eq(personalEvents.userId, userId)).all()
+    .some(({ title }) => {
+      // A study block's title ends in its number, "(1/6)", which nobody types.
+      const name = plain(title.replace(/\(\d+\/\d+\)\s*$/, ""));
+      if (!name.trim() || !asked.includes(name)) return false;
+      const rest = [course?.title, course?.abbr].reduce<string>((left, word) => (word ? left.replace(plain(word), " ") : left), name);
+      return !!rest.replace(/\b(?:labs?|laborator\w*|seminar\w*|lecture|curs\w*|class|course|proiect\w*|project|de|la)\b/g, " ").trim();
+    });
 }
 
 function looksEnglish(text: string): boolean {
@@ -69,19 +150,28 @@ function looksEnglish(text: string): boolean {
 
 function isRomanian(text: string): boolean {
   // Only words that cannot be English ("am" and "sala" would misfire on "When am I…").
-  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partialul|partiale)\b/.test(fold(text));
+  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|poimaine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partialul|partiale)\b/.test(fold(text));
 }
 
-function mentionedDate(text: string, today: string) {
-  const iso = /\b\d{4}-\d{2}-\d{2}\b/.exec(text)?.[0];
+function mentionedDate(raw: string, today: string) {
+  const text = raw.replace(NOT_DATES, " ");
+  const iso = [...text.matchAll(ISO_DATE)][0]?.[0];
   if (iso) return iso;
   // "luni 30 noiembrie" is the 30th, not the next Monday.
   const dated = calendarDate(text, today);
   if (dated) return dated;
+  if (/\b(day after tomorrow|poimaine)\b/.test(text)) return addDays(today, 2);
   if (/\b(tomorrow|maine)\b/.test(text)) return addDays(today, 1);
   if (/\b(today|azi|astazi)\b/.test(text)) return today;
   const named = DAY_WORDS.find(([re]) => re.test(text));
-  return named && addDays(today, (named[1] - weekday(today) + 7) % 7);
+  if (!named) return undefined;
+  const [{ source }, day] = named;
+  // "Friday next week" is not this week's Friday.
+  if (NEXT_WEEK.test(text)) return addDays(mondayOf(today), 6 + day);
+  const ahead = (day - weekday(today) + 7) % 7;
+  // Said on a Monday, "next Monday" and "luni viitoare" are not today.
+  const following = new RegExp(`\\bnext\\s+${source}|${source}\\s+(?:viitoare|urmatoare)\\b`).test(text);
+  return addDays(today, ahead || (following ? 7 : 0));
 }
 
 /** Whether a personal event of the student's has a test word in its name. */
@@ -90,25 +180,55 @@ function hasOwnTest(userId: string) {
     .some((event) => ASKS_EXAM.test(fold(event.title)));
 }
 
+/** A time as written ("17", "17.30", "5:30 pm") in groups: hour, minutes, am or pm. */
+const CLOCK = "(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s*(am|pm))?";
+
+/** "17:30", or nothing when those are not a time of day. */
+function clockTime(hour: string, minutes = "00", half?: string) {
+  const h = half ? Number(hour) % 12 + (half === "pm" ? 12 : 0) : Number(hour);
+  const value = `${h}:${minutes}`;
+  return h < 24 && parseClock(value) !== undefined ? value : undefined;
+}
+
 function movePicker(text: string, ctx: ToolContext, locale: Locale) {
   const t = assistant[locale];
   const today = nowLocal().date;
-  const [source, destination = ""] = text.replace(/\bde pe\b/g, "de").split(/\s+(?:to|pe|pentru|la)\s+(.+)/);
+  // "de la 10 decembrie la 12" and "de la luni la marți" name the current date, as "din" does.
+  let request = text.replace(/\bde pe\b/g, "de")
+    .replace(new RegExp(`\\bde la (?=(\\d\\S*(?:\\s+[a-z]+)?|(?:${WEEKDAY}|azi|astazi|maine|poimaine)\\b))`, "g"),
+      (all, next: string) => (mentionedDate(`la ${next}`, today) ? "din " : all));
+  // "de la 10 la 16", "from 10 to 16": the first time says which event, the second where it goes.
+  // After a new day ("pe vineri de la 16 la 18") both belong to where it goes.
+  let current: string | undefined;
+  const range = new RegExp(`\\b(?:de la|from)\\s+(?:ora\\s+)?${CLOCK}\\s+(?=(?:la|to)\\s+(?:ora\\s+)?\\d)`).exec(request);
+  if (range && !/\b(?:to|pe|pentru)\b/.test(request.slice(0, range.index)) && !calendarDate(range[0], today)) {
+    current = clockTime(range[1], range[2], range[3]);
+    request = request.slice(0, range.index) + request.slice(range.index + range[0].length);
+  }
+  const [source, preposition = "", rest = ""] = request.split(/\s+(to|pe|pentru|la)\s+(.+)/);
+  // "la" stays: "la 9.10" is a time.
+  const destination = preposition === "la" ? `la ${rest}` : rest;
   const from = mentionedDate(source, today);
   const target = mentionedDate(destination, today);
   if ((from && !isDate(from)) || (target && !isDate(target))) return t.basic.invalidDate;
   if (ASKS_TO_MOVE_EXAM.test(source)) return t.basic.fixedExam;
-  const time = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(destination.replace(/\d{4}-\d{2}-\d{2}/g, ""));
+  const timed = withoutDates(destination.replace(NOT_DATES, " "));
+  const time = /\b(\d{1,2})[:.](\d{2})(?:\s*(am|pm))?\b/.exec(timed)
+    ?? /\b(\d{1,2})()\s*(am|pm)\b/.exec(timed)
+    ?? /\b(?:at|la|ora)\s+(\d{1,2})\b()()/.exec(timed)
+    // A bare number right after "pe", with no date beside it, is the day of the month ("pe 15").
+    ?? (preposition === "pe" && !target && /^\d/.test(destination) ? null : /\b(\d{1,2})\b()()/.exec(timed));
   let newStart: string | undefined;
-  if (time && (time[2] || time[3] || Number(time[1]) >= 8)) {
-    const hour = time[3] ? Number(time[1]) % 12 + (time[3] === "pm" ? 12 : 0) : Number(time[1]);
-    const clock = `${hour}:${time[2] ?? "00"}`;
-    if (hour < 24 && parseClock(clock) !== undefined) newStart = clock;
-  }
+  if (time && (time[2] || time[3] || Number(time[1]) >= 8)) newStart = clockTime(time[1], time[2] || undefined, time[3] || undefined);
   const kind = /\b(?:labs?|laborator\w*)\b/.test(source) ? "lab" : /\bseminar\w*\b/.test(source) ? "seminar"
     : /\b(class|classes)\b/.test(source) ? "class" : /\bpersonal\b/.test(source) ? "personal" : undefined;
-  const title = source.replace(/^.*?\b(?:reschedule|move|muta|mut|reprogrameaza|reprogramez)\b/, "")
-    .replace(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}:\d{2}\b/g, "")
+  // "my meeting at 10" also says which one, and is not part of its name.
+  const at = new RegExp(`\\b(?:from|at|ora)\\s+${CLOCK}\\b`);
+  const said = at.exec(withoutDates(source));
+  current ??= said ? clockTime(said[1], said[2], said[3]) : undefined;
+  const title = withoutDates(source.replace(/^.*?\b(?:reschedule|move|muta|mut|reprogrameaza|reprogramez)\b/, "").replace(NOT_DATES, " "))
+    .replace(at, "")
+    .replace(/\b\d{1,2}[:.]\d{2}\b/g, "")
     .replace(/\b(?:my|an?|the|on|from|for|please|today|tomorrow|next|something|one|of|events?|classes|class|lab|seminar|un|o|eveniment\w*|personal|meu|mea|ora|laborator\w*|seminarul|maine|azi|astazi)\b/g, " ")
     .replace(/['’]s\b/g, "").replace(/[^a-z0-9 ]/g, " ");
   // "de" and "din" are filler around a title, but part of one such as "testul de sânge".
@@ -130,8 +250,13 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
     // With a "test" of their own in the calendar, the student may only need to name it better.
     return ASKS_EXAM.test(source) && !hasOwnTest(ctx.user.id) ? t.basic.fixedExam : t.basic.noMove;
   }
-  const [only] = result.events;
-  if (result.events.length === 1 && only.type === "personal" && (target || newStart) && (!time || newStart)) {
+  // The current time, when it was said, picks among several matches.
+  const starting = current === undefined ? [] : result.events.filter((e: Any) => e.start === formatMinutes(parseClock(current)!));
+  const matches: Any[] = starting.length ? starting : result.events;
+  const [only] = matches;
+  // "to the 27th at 5pm", "pe 27 la 18": a day whose month was not said. The time on another day would be wrong.
+  const loneDay = !target && /^(?:the )?(?:\d{1,2}(?:st|nd|rd|th)\b|(?:2[4-9]|3[01])\b(?![:.]))/.test(destination);
+  if (matches.length === 1 && only.type === "personal" && !loneDay && (target || newStart) && (!time || newStart)) {
     const proposed = runTool("move_personal_event", { id: only.personal_event_id, new_date: target, new_start: newStart }, ctx) as Any;
     if (ctx.preview) {
       const p = ctx.preview;
@@ -143,7 +268,7 @@ function movePicker(text: string, ctx: ToolContext, locale: Locale) {
     // The slot might already be the current one. Keep its editor available.
     choose(asked, "personal");
   }
-  return t.basic.pickEvent + " " + result.events.slice(0, 3).map((e: Any) => `${e.title}, ${formatDate(e.date, { weekday: "short", day: "numeric", month: "short" }, locale)}, ${e.start}`).join(". ") + ".";
+  return t.basic.pickEvent + " " + matches.slice(0, 3).map((e: Any) => `${e.title}, ${formatDate(e.date, { weekday: "short", day: "numeric", month: "short" }, locale)}, ${e.start}`).join(". ") + ".";
 }
 
 function line(e: Any, locale: Locale): string {
@@ -174,14 +299,18 @@ export function askLocal(message: string, ctx: ToolContext): string {
   // A course mentioned by name or acronym, taken from the student's own timetable.
   const semester = currentSemester();
   const week = semester ? studentWeek(ctx.user, semester) : [];
-  const words = new Set(q.split(/[^a-z0-9]+/));
   // An acronym that is also an everyday word ("AM" is "I have" in Romanian) only counts when typed in capitals.
   const capitals = new Set(message.split(/[^A-Za-z0-9]+/).filter((w) => w.length >= 2 && w === w.toUpperCase()));
+  // "So when are my exams?" is not about the course SO.
+  const spoken = capitals.has("SO") ? q : q.replace(/(^|[.!?,;]\s*|\b(?:and|ok|okay)\s+)so(?=,?\s+(?:when|what|where|which|how|who|do|does|am|is|are|did|will|can|i|my|tomorrow|today|then)\b)/g, "$1");
+  const words = new Set(spoken.split(/[^a-z0-9]+/));
   const named = (abbr: string) => words.has(fold(abbr)) && (!EVERYDAY_WORDS.has(fold(abbr)) || capitals.has(abbr.toUpperCase()));
   const course = week.find((e) => (e.abbr && named(e.abbr)) || (fold(e.title).length > 4 && q.includes(fold(e.title))));
+  // The question without the course's name, whose own words ("Test automation") are not the student's.
+  const about = course ? [fold(course.title), fold(course.abbr ?? "")].reduce((rest, name) => (name ? rest.replace(new RegExp(`\\b${escaped(name)}\\b`, "g"), " ") : rest), q) : q;
 
-  const weekRequest = !dayNamed && /\b(this week|next week|saptamana (?:asta|aceasta|viitoare))\b/.test(q);
-  const weekStart = mondayOf(/\b(next week|saptamana viitoare)\b/.test(q) ? addDays(now.date, 7) : now.date);
+  const weekRequest = !dayNamed && (NEXT_WEEK.test(q) || /\b(this week|saptamana (?:asta|aceasta))\b/.test(q));
+  const weekStart = mondayOf(NEXT_WEEK.test(q) ? addDays(now.date, 7) : now.date);
 
   if (/\b(contacts?|contactele|colegi[il]?|friends?)\b/.test(q) && /\b(free|available|liber[aei]?|disponibil[ei]?)\b/.test(q)) {
     return t("In Contacts, choose “Plan a group event” and select the classmates whose calendars you want to compare.",
@@ -205,9 +334,57 @@ export function askLocal(message: string, ctx: ToolContext): string {
     if (r.entries?.length) return `${r.entries[0].term}: ${r.entries[0].meaning} ${r.entries[0].details}`;
   }
 
+  // Hiding and restoring come before the weekly lab listing, which also answers to "lab".
+  // "Did the professor drop the lab?" asks about a change and does not request one.
+  if (/\b(hide|remove|drop|ascunde|scoate|sterge|elimina)\b/.test(q) && !/^(?:did|does|has|is|was|why|de ce)\b/.test(q) && !ASKS_EXAM_OR_SESSION.test(about)
+    && !/\b(?:don['’]?t|do not|never|nu)\s+(?:hide|remove|drop|ascunde|scoate|sterge|elimina)\b/.test(q)) {
+    // The student's own events are deleted in the calendar. Hiding the course they are named after
+    // would take its classes instead. "Hide the PC events" does mean its classes.
+    const anEvent = /\b(?:event|eveniment|evenimentul)\b/.test(q) || (/\b(?:events|evenimente\w*)\b/.test(q) && !/\b(?:hide|ascunde)\b/.test(q));
+    if (anEvent || namesOwnEvent(q, ctx.user.id, course)) return basic.deleteEvent;
+    // "The lab, not the seminar", "SO except the lab": what follows these is left alone.
+    const exception = /\b(?:except|without|fara|mai putin|in afara de|(?:not|nu)(?!\s+(?:hide|remove|drop|ascunde|scoate|sterge|elimina)\b))\b(.*)/.exec(about)?.[1] ?? "";
+    const kindsIn = (text: string) => KIND_WORDS.filter(([re]) => re.test(text)).map(([, kind]) => kind);
+    const spared = kindsIn(exception);
+    // "The lab of the PC course" names the lab; "the lecture and the lab" names both.
+    const mentionedKinds = kindsIn(spared.length ? about.replace(exception, " ") : about);
+    let kinds = mentionedKinds.length > 1 && !/\b(?:and|si)\b/.test(about) ? mentionedKinds.filter((kind) => kind !== "course") : mentionedKinds;
+    if (spared.length) {
+      const all = kinds.length ? kinds : [...new Set(week.filter((e) => e.title === course?.title).map((e) => e.kind))];
+      kinds = (all as typeof spared).filter((kind) => !spared.includes(kind));
+    }
+    // With everything named also excepted there is nothing to hide.
+    if (course && !(spared.length && !kinds.length)) {
+      const day = DAY_WORDS.find(([{ source }]) => new RegExp(`\\b(?:on|de|pe)\\s+${source}|${source}['’]s\\b`).test(q))?.[1];
+      const results = (kinds.length ? kinds : [undefined]).map((kind) => runTool("hide_class", { course: course.title, kind, weekday: day }, ctx) as Any);
+      const hidden = results.flatMap((r) => r.hidden ?? []);
+      const kept = results.flatMap((r) => r.kept_because_a_professor_set_a_session ?? r.kept ?? []);
+      if (!hidden.length) {
+        const [first] = results;
+        return first.set_by_professor ? professor.set(first.set_by_professor) : first.error;
+      }
+      return t(`Hidden from your timetable: ${hidden.join("; ")}. Say "restore ${course.abbr ?? course.title}" to undo.`, `Am ascuns din orarul tău: ${hidden.join("; ")}. Spune „restaurează ${course.abbr ?? course.title}" pentru a reveni.`)
+        + (kept.length ? ` ${professor.kept(kept.map((k: Any) => k.class).join(", "))}` : "");
+    }
+  }
+  // "Anulează" only undoes what it says it does: "anulează cursul" is not a request to bring classes back.
+  const restore = /\b(?:restore|undo|reset|restaureaza|reseteaza|restabileste|anuleaza(?=\s+(?:(?:toate|tot|ultim\w+)\s+)?(?:modificar|schimbar|mutar|ascunder)\w*|\s+(?:tot|toate)\b))\b(.*)/.exec(q);
+  if (restore && !ASKS_EXAM.test(about)) {
+    // What is left once the words around a course's name are gone; nothing left means everything.
+    const which = restore[1].replace(/[?!.,;]+/g, " ").replace(/\b(?:please|te rog|va rog|hidden|ascuns\w*)\b/g, " ").replace(/\s+/g, " ").trim()
+      .replace(/^(?:(?:all|everything|tot|toate|my|the|for|of|to|lab\w*|laborator\w*|seminar\w*|lecture|class(?:es)?|curs(?:ul|uri|urile|ului)?|modificar\w*|schimbar\w*|mutar\w*|ascunder\w*|de|la|pentru|din)(?: |$))+/, "")
+      .replace(/(?:(?:^| )(?:labs?|laborator\w*|seminar\w*|lecture|class(?:es)?|course|meu|mea|mele|mei|again|back|inapoi))+$/, "");
+    const all = !which || /^(?:orar\w*|orele|ore|classes|timetable|schedule|changes)$/.test(which);
+    const r = runTool("restore_class", { course: all ? undefined : course?.title ?? which }, ctx) as Any;
+    if (r.needs_confirmation) ctx.choices = [
+      { label: basic.restore, reply: t("Yes", "Da") }, { label: basic.keep, reply: t("No", "Nu") },
+    ];
+    return r.needs_confirmation ? basic.restoreAll : basic.restored(r.restored);
+  }
+
   // "Do I have lab this week?" and "is it an odd week?" — the classic first-year questions.
   if (/\b(lab|labs|laborator|laboratoare|laboratorul|seminar|seminare|odd|even|para|impara|paritate|what week|week is it|ce saptamana|a cata saptamana)\b/.test(q) && !ASKS_EXAM.test(q)) {
-    const nextWeek = /\b(next week|saptamana viitoare)\b/.test(q);
+    const nextWeek = NEXT_WEEK.test(q);
     const labsOnly = /\b(lab|labs|laborator|laboratoare|laboratorul)\b/.test(q);
     // At the weekend, once this week's sessions are over, "do I have lab?" is about the week ahead,
     // as on the home page's card.
@@ -217,7 +394,9 @@ export function askLocal(message: string, ctx: ToolContext): string {
       const when = (e: Any) => `${formatDate(e.date, { weekday: "long", day: "numeric", month: "long" }, ro ? "ro" : "en")} ${e.start}–${e.end}${e.room ? `, ${e.room}` : ""}`;
       const head = r.teaching_week
         ? t(`Teaching week ${r.teaching_week}, an ${r.parity} week.`, `Săptămâna ${r.teaching_week}, ${r.parity === "odd" ? "impară" : "pară"}.`)
-        : t("There are no classes that week.", "În săptămâna aceea nu sunt ore.");
+        // A lab moved or added into a break or the session is listed below, not denied.
+        : (r.takes_place as Any[]).length ? t("No regular classes that week.", "În săptămâna aceea nu sunt ore obișnuite.")
+          : t("There are no classes that week.", "În săptămâna aceea nu sunt ore.");
       const running = (r.takes_place as Any[]).map((e) => `• ${e.title} (${e.kind}) — ${when(e)}${e.set_by_professor ? ` · ${cards.setBy(e.set_by_professor)}` : ""}`);
       const changed = (w: Any) => w.cancelled ? professor.cancelled(w.by)
         : professor.moved(w.by, `${formatDate(w.new_date, { weekday: "long", day: "numeric", month: "long" }, locale)} ${w.new_start}`);
@@ -226,7 +405,13 @@ export function askLocal(message: string, ctx: ToolContext): string {
         const here = set.find((w) => mondayOf(w.date) === r.week.slice(0, 10));
         if (here) return `• ${e.course} (${e.kind}): ${changed(here)}`;
         const later = set.find((w) => !w.cancelled && e.next_on.endsWith(w.new_date));
-        return `• ${e.course} (${e.kind}) — ${t(`not this week; ${e.runs}; next on ${e.next_on}`, `nu săptămâna aceasta; următorul: ${e.next_on.replace(/^\w+ /, "")}`)}${later ? ` (${changed(later)})` : ""}`;
+        // next_on is the model's data: "Wednesday 2026-12-02", or a sentence when nothing is left.
+        const date = /\d{4}-\d{2}-\d{2}/.exec(e.next_on)?.[0];
+        const next = date && formatDate(date, { weekday: "short", day: "numeric", month: "short" }, locale);
+        const when = next
+          ? t(`next on ${next}`, `următorul: ${next}`)
+          : t("finished for this semester", "s-a încheiat pentru acest semestru");
+        return `• ${e.course} (${e.kind}) — ${t(`not this week; ${e.runs}; ${when}`, `nu săptămâna aceasta; ${when}`)}${later ? ` (${changed(later)})` : ""}`;
       });
       return [
         ...(ahead ? [t("This week's classes are over. Next week:", "Orele din săptămâna aceasta s-au terminat. Săptămâna viitoare:")] : []),
@@ -240,14 +425,15 @@ export function askLocal(message: string, ctx: ToolContext): string {
   }
 
   if (ASKS_EXAM_OR_SESSION.test(q)) {
-    const acronym = /\b(?:exam(?:en(?:ul)?)?|test(?:ul)?|partial(?:ul)?|la|for|at|de)\s+(?:(?:for|la|de)\s+)?([a-z][a-z0-9]{1,7})\b/.exec(q)?.[1];
-    const courseHint = acronym && !DAY_WORDS.some(([re]) => re.test(acronym))
-      && !/^(exam|examen|test|teste|partial|the|my|meu|mele|held|tinut|on|at|in|pe|is|do|have|this|week|saptamana|next|tomorrow|today|maine|azi)$/.test(acronym) ? acronym : undefined;
+    // The first whole word after "exam", "la", "for" and the like that can name a course.
+    const courseHint = [...q.matchAll(EXAM_HINT)].find(({ 1: lead, 2: word, index }) => !NOT_A_COURSE.test(word) && !DAY_WORDS.some(([re]) => re.test(word))
+      && (!EVERYDAY_WORDS.has(word) || capitals.has(word.toUpperCase()))
+      && ((LEADS_TO_COURSE.test(lead) && AFTER_EXAM.test(q.slice(0, index))) || namesCourse(word, ctx.user)))?.[2];
     const r = runTool("find_exams", {
       course: course?.title ?? courseHint,
       from: weekRequest ? weekStart : dayNamed ? date : undefined,
       to: weekRequest ? addDays(weekStart, 6) : dayNamed ? date : undefined,
-      next_only: !weekRequest && /\b(next|urmatorul|urmator)\b/.test(q),
+      next_only: !weekRequest && /\b(next|urmatorul|urmator|urmatoarea)\b/.test(q),
     }, ctx) as Any;
     // The session's own dates are in the academic calendar, whether or not exams are published yet.
     const long = (d: string) => formatDate(d, { day: "numeric", month: "long", year: "numeric" }, locale);
@@ -266,13 +452,47 @@ export function askLocal(message: string, ctx: ToolContext): string {
     return `${session}${head}\n${list.join("\n")}`;
   }
 
-  if (/\b(how do i get|how to get|directions|route|cum ajung|drumul|where is|unde e|unde este|unde se afla)\b/.test(q)) {
-    const room = /\b(?:sala|room|to|la|spre)\s+([a-z]{0,5}\s?\d{1,4}[a-z]{0,2})\b/i.exec(message)?.[1];
-    const r = runTool("get_directions", { destination: room ?? "next" }, ctx) as Any;
-    if (r.error) return t("I don't know where that is. Try a room code such as A204, or a faculty name.", "Nu știu unde este. Încearcă un cod de sală, de exemplu A204, sau numele unei facultăți.");
-    const head = r.event ? `${r.event.title}, ${r.event.start} — ` : "";
+  const where = WHERE.exec(q);
+  if (where) {
+    const unknown = t("I don't know where that is. Try a room code such as A204, or a faculty name.", "Nu știu unde este. Încearcă un cod de sală, de exemplu A204, sau numele unei facultăți.");
+    // What is asked about: the words after the question, else a room named before it ("sala B2, cum ajung?").
+    const object = q.slice(where.index + where[0].length).replace(/[?!.,;:]+/g, " ")
+      .replace(/\b(?:from here|from my location|de aici|please|pls|te rog|va rog|now|acum)\b/g, " ").replace(/\s+/g, " ").trim()
+      // "a" and "an" are articles only before something: "corp A" is a building.
+      .replace(/^(?:(?:to|la|spre|catre|pana la|in|pe|for|the|my|sala|room|building|cladirea|corpul)(?: |$)|(?:a|an) )+/, "")
+      .replace(/ building$/, "");
+    // The same words without the day and the filler, to see whether only "my class" is left of them.
+    const bare = DAY_WORDS.reduce((rest, [re]) => rest.replace(re, " "), withoutDates(object))
+      .replace(/\b(?:today|tonight|tomorrow|azi|astazi|maine|on time|la timp|on|pe|de|la|my)\b/g, " ").replace(/\s+/g, " ").trim();
+    const there = !object || THERE.test(bare);
+    // "my class tomorrow", "cum ajung la curs joi": that day's class, not the next one.
+    const later = dayNamed && date !== now.date;
+    // A course on its own ("my PC lecture") means where its next session is.
+    const ofCourse = course && !about.slice(about.search(WHERE)).replace(WHERE, " ")
+      .replace(/\b(?:to|la|spre|for|the|a|an|my|next|de|al|following|urmato\w*|class|classes|lecture|lab\w*|laborator\w*|seminar\w*|curs\w*|ora|materia)\b|[^a-z0-9]+/g, " ").trim();
+    let destination = there ? /\b(?:sala|room|to|la|spre)\s+([a-z]{0,5}\s?\d{1,4}[a-z]{0,2})\b/.exec(q)?.[1] ?? "next" : object;
+    let session = "";
+    if (ofCourse || (later && there && destination === "next")) {
+      const kind = KIND_WORDS.find(([re]) => re.test(about))?.[1];
+      const upcoming = eventsBetween(ctx.user, later ? date : now.date, later ? date : addDays(now.date, 14)).filter((e) => e.type === "class"
+        && (!ofCourse || e.title === course.title) && (e.date > now.date || e.endMin > now.minutes));
+      // "curs" is any class as well as a lecture: a lecture if there is one.
+      const next = upcoming.find((e) => !kind || e.kind === kind) ?? (kind === "course" && !ofCourse ? upcoming[0] : undefined);
+      if (!next?.room) return unknown;
+      destination = next.room;
+      session = `${next.title}, ${next.date === now.date ? "" : `${dayName(weekday(next.date), locale)} `}${formatMinutes(next.startMin)}`;
+    }
+    let r = runTool("get_directions", { destination }, ctx) as Any;
+    // "B418 for PC": the room is what comes before "for".
+    const [room] = destination.split(/ (?:for|pentru) /);
+    if (r.position_is_guessed && room !== destination && ROOM_CODE.test(room)) r = runTool("get_directions", { destination: (destination = room) }, ctx) as Any;
+    // Anything unrecognised is placed in the student's own faculty, which only a room's code justifies.
+    if (r.error || (r.position_is_guessed && destination !== "next" && !ROOM_CODE.test(destination))) return unknown;
+    const what = session || (r.event ? `${r.event.title}, ${r.event.start}` : "");
+    const head = what ? `${what} — ` : "";
+    const place = `${r.position_is_guessed ? t("probably ", "probabil ") : ""}${r.destination}`;
     if (!r.location_shared) {
-      return `${head}${r.destination}${r.address ? `, ${r.address}` : ""}. ${t("Tap the location button and ask again for travel time.", "Apasă butonul de locație și întreabă din nou pentru durata drumului.")}`;
+      return `${head}${place}${r.address ? `, ${r.address}` : ""}. ${t("Tap the location button and ask again for travel time.", "Apasă butonul de locație și întreabă din nou pentru durata drumului.")}`;
     }
     const opts = (r.options as Any[]).map((o) => `${o.how} ~${o.minutes} min`).join("; ");
     return `${head}${r.summary} ${opts}.${r.leave_by ? ` ${t("Leave by", "Pleacă până la")} ${r.leave_by}.` : ""}`;
@@ -289,14 +509,6 @@ export function askLocal(message: string, ctx: ToolContext): string {
     return `${t(`Free time for ${r.for}:`, `Timp liber pentru ${r.for === "you" ? "tine" : r.for}:`)}\n${slots.join("\n")}`;
   }
 
-  if (/\b(hide|remove|drop|ascunde|scoate|sterge|elimina)\b/.test(q) && course) {
-    const r = runTool("hide_class", { course: course.title }, ctx) as Any;
-    if (r.set_by_professor) return professor.set(r.set_by_professor);
-    if (r.error) return r.error;
-    const kept = r.kept_because_a_professor_set_a_session as Any[] | undefined;
-    return t(`Hidden from your timetable: ${r.hidden.join("; ")}. Say "restore ${course.abbr ?? course.title}" to undo.`, `Am ascuns din orarul tău: ${r.hidden.join("; ")}. Spune „restaurează ${course.abbr ?? course.title}" pentru a reveni.`)
-      + (kept ? ` ${professor.kept(kept.map((k) => k.class).join(", "))}` : "");
-  }
   if (/^(yes|da|no|nu)[.!\s]*$/.test(q.trim())) {
     const previous = getDb().select({ content: chatMessages.content }).from(chatMessages)
       .where(and(eq(chatMessages.userId, ctx.user.id), eq(chatMessages.role, "assistant"))).orderBy(desc(chatMessages.id)).limit(1).get();
@@ -306,18 +518,7 @@ export function askLocal(message: string, ctx: ToolContext): string {
       return assistant[q.trim().startsWith("da") ? "ro" : "en"].basic.restored(r.restored);
     }
   }
-  const restore = /\b(?:restore|undo|reset|restaureaza|reseteaza|anuleaza)\b(.*)/.exec(q);
-  if (restore) {
-    const which = restore[1].trim();
-    const all = /^(?:all\b|everything\b|tot\b|toate\b)/.test(which);
-    const r = runTool("restore_class", { course: all ? undefined : course?.title ?? which }, ctx) as Any;
-    if (r.needs_confirmation) ctx.choices = [
-      { label: basic.restore, reply: t("Yes", "Da") }, { label: basic.keep, reply: t("No", "Nu") },
-    ];
-    return r.needs_confirmation ? basic.restoreAll : basic.restored(r.restored);
-  }
-
-  if (/\b(next|now|urmator|urmatoarea|urmeaza|acum)\b/.test(q) && !dayNamed && !weekRequest) {
+  if (/\b(next|now|urmator|urmatoarea|urmatoare|urmeaza|acum)\b/.test(q) && !dayNamed && !weekRequest) {
     const r = runTool("get_next_event", {}, ctx) as Any;
     const parts: string[] = [];
     if (r.current) parts.push(`${t("Now:", "Acum:")} ${line(r.current, locale)}`);

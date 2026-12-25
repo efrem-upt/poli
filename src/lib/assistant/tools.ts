@@ -3,10 +3,11 @@ import { examAudience } from "../exam-audience";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { isLocale } from "@/i18n/config";
-import { buildings, exams, faculties, occurrenceOverrides, personalEvents, userOverrides } from "@/db/schema";
+import { buildings, courses as coursesTable, entries, exams, faculties, occurrenceOverrides, personalEvents, userOverrides } from "@/db/schema";
 import { normalizeEmail, type User } from "../auth";
 import { editedInterval, editorInterval, personalTimes } from "../calendar-timing";
 import { planTrip } from "../directions";
+import { supersedeGoogleMove } from "../google-schedule";
 import { emailCalendar, isEmail } from "../export-email";
 import { holidaysBetween, isPublicHoliday } from "../holidays";
 import {
@@ -17,7 +18,6 @@ import {
   findGroups,
   freeSlots,
   groupBusy,
-  groupWeek,
   overlaps,
   ownCohort,
   placeResolver,
@@ -36,8 +36,9 @@ import { APP_TOOLS } from "./tools-app";
 import { PEOPLE_TOOLS, resolvePeople } from "./tools-people";
 import { STUDY_TOOLS } from "./tools-study";
 import { cardForLookup } from "./reply-card";
+import { courseMatcher, exactCourseMatcher, type CourseName } from "./course-match";
 import {
-  brief, canMovePersonalInChat, fold, isDate, modelResult, num, parseClock, professorRefusal, professorWeeks, str, strList, weekSet,
+  brief, canMovePersonalInChat, fold, isDate, modelResult, num, parseClock, professorRefusal, professorWeeks, str, strList, studentCourses, weekSet,
   type AssistantTool, type ToolContext,
 } from "./toolkit";
 
@@ -48,15 +49,10 @@ export type { AssistantTool, ToolContext } from "./toolkit";
  * the built-in keyword assistant, so both give answers from identical data.
  */
 
-/** Weekly entries whose course matches a free-text name or acronym. */
-function matchEntries(week: WeekEntry[], course: string, kind?: string, day?: number): WeekEntry[] {
-  const q = fold(course);
-  if (!q.trim()) return [];
-  return week.filter((e) => {
-    const names = [fold(e.title), fold(e.abbr ?? "")];
-    const hit = names.some((n) => n && (n === q || n.includes(q) || (q.length > 3 && q.includes(n) && n.length > 2)));
-    return hit && (!kind || e.kind === kind) && (!day || e.day === day);
-  });
+/** Weekly entries whose course matches a free-text name or acronym. `courses` is every course it could mean. */
+function matchEntries(week: WeekEntry[], course: string, courses: CourseName[], kind?: string, day?: number): WeekEntry[] {
+  const means = courseMatcher(course, [...courses, ...week]);
+  return week.filter((e) => means(e) && (!kind || e.kind === kind) && (!day || e.day === day));
 }
 
 function upsertOverride(userId: string, entryId: number, patch: Partial<typeof userOverrides.$inferInsert>) {
@@ -114,8 +110,8 @@ function dayPreview(
   const date = "date" in p.when ? p.when.date : nextOnWeekday(p.when.weekday);
   const range = { startMin: p.startMin, endMin: p.endMin };
   const weekly = !("date" in p.when);
-  const busy = eventsBetween(user, date, weekly ? addDays(date, 7) : date)
-    .filter((e) => weekday(e.date) === weekday(date) && !p.skip?.(e));
+  const busy = (weekly ? weeklyEvents(user, weekday(date), date, 8) : eventsBetween(user, date, date))
+    .filter((e) => !p.skip?.(e));
   const clashes = busy.filter((e) => overlaps(e, range));
   const alternatives = clashes.length ? alternativeTimes(busy, date, p.startMin, p.endMin, p.from?.date === date ? p.from.startMin : undefined) : [];
   return {
@@ -144,8 +140,22 @@ const OVERLAP_HINT =
   "Nothing was changed. Tell the student what this clashes with and ask whether to go ahead anyway (then call again with allow_overlap: true) or pick another time.";
 
 /**
+ * The events on one weekday that something weekly runs into: those of the `days` from `from`
+ * (covering odd and even weeks), and those of the next two teaching dates of that weekday when
+ * a holiday, the exam session or the wait for the semester puts them later.
+ */
+function weeklyEvents(user: User, day: number, from: string, days: number): CalEvent[] {
+  const today = nowLocal().date;
+  const end = addDays(from, days - 1);
+  const later = (currentSemester()?.weeks ?? []).map((monday) => addDays(monday, day - 1))
+    .filter((date) => date >= today && !isPublicHoliday(date)).slice(0, 2).filter((date) => date > end);
+  return [eventsBetween(user, from, end), ...later.map((date) => eventsBetween(user, date, date))].flat()
+    .filter((e) => weekday(e.date) === day);
+}
+
+/**
  * Events in the student's calendar that overlap a time range: on one date, or, for
- * something weekly, on that weekday over the next two weeks (covering odd/even weeks).
+ * something weekly, on that weekday (see weeklyEvents).
  */
 function overlapsFor(
   user: User,
@@ -156,10 +166,9 @@ function overlapsFor(
 ) {
   const range = { startMin, endMin };
   if ("date" in when) return eventsBetween(user, when.date, when.date).filter((e) => !skip(e) && overlaps(e, range)).map(brief);
-  const today = nowLocal().date;
   const seen = new Set<string>();
-  return eventsBetween(user, today, addDays(today, 13))
-    .filter((e) => weekday(e.date) === when.weekday && !skip(e) && overlaps(e, range))
+  return weeklyEvents(user, when.weekday, nowLocal().date, 14)
+    .filter((e) => !skip(e) && overlaps(e, range))
     .filter((e) => {
       // A weekly class shows up once per week; report it once.
       const key = `${e.type}:${e.title}:${e.startMin}`;
@@ -242,8 +251,14 @@ const CORE_TOOLS: AssistantTool[] = [
       const to = isDate(input.to) ? input.to : input.from ? from : addDays(from, 13);
       const query = fold(str(input.title) ?? "");
       const kind = str(input.kind);
-      const events = eventsBetween(user, from, to < addDays(from, 31) ? to : addDays(from, 31))
-        .filter((e) => (!kind || e.kind === kind || e.type === kind) && (!query || fold(e.title).includes(query) || fold(e.abbr ?? "") === query));
+      const all = eventsBetween(user, from, to < addDays(from, 31) ? to : addDays(from, 31));
+      // A course's exact name or acronym means that course; anything else is part of a title.
+      const course = query ? exactCourseMatcher(query, [...studentCourses(user), ...all.filter((e) => e.type !== "personal")]) : null;
+      // The student's own entry may name the course too, such as "PC tutoring" or a study block.
+      const named = (e: CalEvent) => course
+        ? course(e) || (e.type === "personal" && fold(e.title).split(/[^a-z0-9]+/).includes(query))
+        : fold(e.title).includes(query);
+      const events = all.filter((e) => (!kind || e.kind === kind || e.type === kind) && (!query || named(e)));
       return moveOptions(events, input.new_date, input.new_start, input.new_end);
     },
   },
@@ -305,15 +320,27 @@ const CORE_TOOLS: AssistantTool[] = [
     run(input, { user, locale }) {
       const place = placeResolver(user.facultyId);
       const course = str(input.course);
+      const courses = course ? studentCourses(user) : [];
+      const named = <T extends { courseName: string; courseAbbr: string | null }>(rows: T[]) => {
+        if (!course) return rows;
+        const asCourse = (x: T) => ({ title: x.courseName, abbr: x.courseAbbr });
+        const means = courseMatcher(course, [...courses, ...rows.map(asCourse)]);
+        const hits = rows.filter((x) => means(asCourse(x)));
+        if (hits.length) return hits;
+        // Exam schedules may write the part or the series after a name: "Analiză matematică I".
+        const name = fold(course).trim();
+        return rows.filter((x) => fold(x.courseName).startsWith(name)
+          && /^(?:\s+(?:[ivx]+|\d+))?(?:\s*\([^)]*\))?\s*$/.test(fold(x.courseName).slice(name.length)));
+      };
       let list = examsForUser(user);
-      if (input.everyone === true || (course && !list.some((x) => fold(`${x.courseName} ${x.courseAbbr ?? ""}`).includes(fold(course))))) {
+      if (input.everyone === true || (course && !named(list).length)) {
         const published = user.facultyId
           ? getDb().select().from(exams).where(eq(exams.facultyId, user.facultyId)).all()
           : [];
         // Tests and exams a professor set for this student are not in the faculty's lists.
         list = [...published.map((x) => ({ ...x, uid: `exam-${x.id}`, kind: "exam" as const })), ...list.filter((x) => x.assessment)];
       }
-      if (course) list = list.filter((x) => fold(`${x.courseName} ${x.courseAbbr ?? ""}`).includes(fold(course)));
+      list = named(list);
       const { from, to } = input;
       if (isDate(from)) list = list.filter((x) => x.date >= from);
       if (isDate(to)) list = list.filter((x) => x.date <= to);
@@ -357,7 +384,7 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "find_free_slots",
     description:
-      "Free time between classes on weekdays, as whole gaps. Without `group` it uses the student's own timetable; with `group` (e.g. \"TI 3.2\", \"Calculatoare anul 3 1.1\") it uses that group's shared timetable. Use it for \"when am I free on Monday?\"; to propose concrete times for an activity or a meeting, use find_meeting_slots.",
+      "Free time between classes, as whole gaps. Weekends are left out unless every day asked about is a Saturday or Sunday. Without `group` it uses the student's own timetable; with `group` (e.g. \"TI 3.2\", \"Calculatoare anul 3 1.1\") it uses that group's shared timetable. Use it for \"when am I free on Monday?\"; to propose concrete times for an activity or a meeting, use find_meeting_slots.",
     input_schema: {
       type: "object",
       properties: {
@@ -375,10 +402,13 @@ const CORE_TOOLS: AssistantTool[] = [
       if (!isDate(input.from)) return { error: "from must be YYYY-MM-DD" };
       let to = isDate(input.to) && input.to >= input.from ? input.to : input.from;
       if (to > addDays(input.from, 14)) to = addDays(input.from, 14);
+      // Asked about Saturday or Sunday only, the weekend is the answer, not something to skip.
+      const weekend = weekday(input.from) > 5 && to <= addDays(input.from, 7 - weekday(input.from));
       const opts = {
         minMinutes: num(input.min_minutes) ?? 60,
         dayStart: parseClock(input.day_start) ?? 8 * 60,
         dayEnd: parseClock(input.day_end) ?? 20 * 60,
+        weekdaysOnly: !weekend,
       };
       let who = "you";
       let busy: Array<{ date: string; startMin: number; endMin: number }>;
@@ -573,9 +603,14 @@ const CORE_TOOLS: AssistantTool[] = [
         place = event?.place ?? null;
       } else {
         const db = getDb();
-        const q = fold(wanted);
-        const building = db.select().from(buildings).all().find((b) => fold(`${b.code} ${b.name}`).includes(q) && b.code !== "ONLINE");
-        const faculty = db.select().from(faculties).all().find((f) => fold(`${f.name} ${f.shortName ?? ""}`).includes(q) && f.lat != null);
+        const words = (s: string) => ` ${fold(s).split(/[^a-z0-9]+/).filter(Boolean).join(" ")} `;
+        const q = words(wanted);
+        // Whole words or their beginnings: "AC" is the AC building, not the "ac" inside "Facultatea".
+        const names = (text: string) => q.trim() !== "" && words(text).includes(q.trim().length < 3 ? q : q.trimEnd());
+        // "My faculty" names no faculty: it is the student's own.
+        const mine = /^ (?:(?:my|the) )?(?:faculty|facultate|facultatea)(?: mea)? $/.test(q);
+        const building = mine ? undefined : db.select().from(buildings).all().find((b) => names(`${b.code} ${b.name}`) && b.code !== "ONLINE");
+        const faculty = db.select().from(faculties).all().find((f) => (mine ? f.id === user.facultyId : names(`${f.name} ${f.shortName ?? ""}`)) && f.lat != null);
         if (building) place = { name: building.name, address: building.address, lat: building.lat, lng: building.lng, approximate: /approx/i.test(building.notes ?? "") };
         else if (faculty) place = { name: faculty.name, address: faculty.address, lat: faculty.lat!, lng: faculty.lng!, approximate: false };
         else place = resolve(wanted);
@@ -585,6 +620,8 @@ const CORE_TOOLS: AssistantTool[] = [
         destination: place.name,
         address: place.address,
         position_is_approximate: place.approximate,
+        // Nothing names this place: it is taken to be in the student's own faculty building.
+        ...(place.guessed ? { position_is_guessed: true } : {}),
         event: event ? brief(event) : undefined,
       };
       if (!location) {
@@ -643,7 +680,7 @@ const CORE_TOOLS: AssistantTool[] = [
     run(input, ctx) {
       const semester = currentSemester();
       if (!semester) return { error: "No semester configured." };
-      const hits = matchEntries(studentWeek(ctx.user, semester), str(input.course) ?? "", str(input.kind), num(input.weekday));
+      const hits = matchEntries(studentWeek(ctx.user, semester), str(input.course) ?? "", studentCourses(ctx.user), str(input.kind), num(input.weekday));
       if (!hits.length) return { error: "No matching class in the timetable." };
       const today = nowLocal().date;
       const set = new Map(hits.map((e) => [e, professorWeeks(ctx.user.id, e).filter((c) => !c.cancelled && c.newDate >= today)]));
@@ -689,7 +726,7 @@ const CORE_TOOLS: AssistantTool[] = [
       if (!semester) return { error: "No semester configured." };
       const week = studentWeek(ctx.user, semester);
       const hits = input.entry_id !== undefined ? week.filter((e) => e.entryId === input.entry_id)
-        : matchEntries(week, str(input.course) ?? "", str(input.kind), num(input.from_weekday));
+        : matchEntries(week, str(input.course) ?? "", studentCourses(ctx.user), str(input.kind), num(input.from_weekday));
       if (!hits.length) return { error: "No matching class in the timetable." };
       if (hits.length > 1) {
         return {
@@ -722,6 +759,8 @@ const CORE_TOOLS: AssistantTool[] = [
       }
       if (clash.length && input.allow_overlap !== true) return { not_moved: `${e.title} (${e.kind})`, to: target, overlaps: clash, ...fixed, hint: OVERLAP_HINT };
       upsertOverride(ctx.user.id, e.entryId, { hidden: false, day, startMin, endMin, ...(str(input.room) ? { room } : {}) });
+      supersedeGoogleMove(ctx.user.id, e.entryId, { time: day !== e.day || startMin !== e.startMin || endMin !== e.endMin,
+        room: str(input.room) ? room : undefined });
       ctx.changed = true;
       return { moved: `${e.title} (${e.kind})`, to: target, room: str(input.room) ?? e.room, overlaps: clash.length ? clash : undefined, ...fixed,
         ...(set.length ? { note: WEEKLY_NOTE } : {}) };
@@ -755,14 +794,10 @@ const CORE_TOOLS: AssistantTool[] = [
       const kind = str(input.kind);
       const entryId = num(input.entry_id);
       if (!course && entryId === undefined) return { error: "Say which class: its course name or acronym." };
-      const q = course ? fold(course) : "";
-      const matches = (e: CalEvent) =>
-        e.type === "class" &&
-        (entryId !== undefined
-          ? e.entryId === entryId
-          : [fold(e.title), fold(e.abbr ?? "")].some((n) => n && (n === q || n.includes(q) || (q.length > 3 && q.includes(n) && n.length > 2))) &&
-            (!kind || e.kind === kind));
       const onDay = eventsBetween(ctx.user, date, date);
+      const means = courseMatcher(course ?? "", [...studentCourses(ctx.user), ...onDay.filter((e) => e.type === "class")]);
+      const matches = (e: CalEvent) =>
+        e.type === "class" && (entryId !== undefined ? e.entryId === entryId : means(e) && (!kind || e.kind === kind));
       const found = onDay.filter((e) => matches(e) && !e.occurrence && (!input.original_date || (e.originalDate ?? e.date) === input.original_date));
       const hits = found.filter((e) => !e.setByProfessor);
       const fixed = found.filter((e) => e.setByProfessor);
@@ -771,7 +806,7 @@ const CORE_TOOLS: AssistantTool[] = [
         // The published date of a session the professor has since moved elsewhere or cancelled.
         const semester = currentSemester();
         const week = semester ? studentWeek(ctx.user, semester) : [];
-        const mine = entryId !== undefined ? week.filter((e) => e.entryId === entryId) : matchEntries(week, course!, kind);
+        const mine = entryId !== undefined ? week.filter((e) => e.entryId === entryId) : matchEntries(week, course!, studentCourses(ctx.user), kind);
         const set = mine.flatMap((e) => professorWeeks(ctx.user.id, e)).find((c) => c.date === (str(input.original_date) ?? date));
         if (set) return { ...professorRefusal(set.professor, ctx.locale), session: weekSet(set) };
         return {
@@ -844,9 +879,14 @@ const CORE_TOOLS: AssistantTool[] = [
       if (course) {
         const semester = currentSemester();
         if (!semester) return { error: "No semester configured." };
-        // Hidden entries are absent from the effective week, so match on the raw group data.
-        const all = ctx.user.groupId ? groupWeek(ctx.user.groupId, semester, { includeOptions: true }) : [];
-        wanted = new Set(matchEntries(all, course).map((e) => e.entryId));
+        // The changed classes themselves: a hidden one is absent from the effective week, and it
+        // may belong to a course followed with another group.
+        const ids = [...new Set([...weekly, ...once].map((o) => o.entryId))];
+        const changed = db.select({ entryId: entries.id, title: coursesTable.name, abbr: coursesTable.abbreviation }).from(entries)
+          .innerJoin(coursesTable, eq(coursesTable.id, entries.courseId))
+          .where(and(inArray(entries.id, ids), eq(entries.semesterId, semester.id))).all();
+        const means = courseMatcher(course, [...studentCourses(ctx.user), ...changed]);
+        wanted = new Set(changed.filter(means).map((e) => e.entryId));
       }
       const pick = <T extends { entryId: number }>(rows: T[]) => (wanted ? rows.filter((o) => wanted.has(o.entryId)) : rows);
       const weeklyHits = pick(weekly);
@@ -1067,7 +1107,8 @@ const CORE_TOOLS: AssistantTool[] = [
     description:
       "E-mail the student's .ics calendar. The saved export and sign-in addresses need no confirmation. For any other address call without confirmed first, ask whether to share this calendar with that exact recipient, then pass confirmed: true only after a yes.",
     input_schema: { type: "object", properties: { to: { type: "string", description: "The exact recipient requested. Defaults to the saved export or sign-in address." }, confirmed: { type: "boolean" } } },
-    async run(input, { user, locale }) {
+    async run(input, ctx) {
+      const { user, locale } = ctx;
       const to = str(input.to);
       if (input.to !== undefined && (!to || !isEmail(to))) return { error: "Ask for one valid e-mail address." };
       const knownAddress = to && [user.email, user.exportEmail].find((address) => address && normalizeEmail(address) === normalizeEmail(to));
@@ -1077,6 +1118,7 @@ const CORE_TOOLS: AssistantTool[] = [
       };
       const result = await emailCalendar(user, knownAddress || to, undefined, user.locale ?? locale ?? "en", { rememberAddress: false });
       if (!result.ok) return { error: result.error };
+      ctx.emailedTo = result.sentTo;
       return {
         sent_to: result.sentTo,
         note: "Tell them where it went, that they can open the attachment or import it (the e-mail explains how), and that the address can be changed in Settings.",
@@ -1088,6 +1130,15 @@ const CORE_TOOLS: AssistantTool[] = [
 /** Every tool the assistant can call: the calendar core, then studying, people and app settings. */
 export const TOOLS: AssistantTool[] = [...CORE_TOOLS, ...STUDY_TOOLS, ...PEOPLE_TOOLS, ...APP_TOOLS];
 const previewTools = new Set<string>(["add_personal_event", "move_personal_event", "move_class_once", "move_class"]);
+const NOT_SAVED_NOTE =
+  "Nothing was saved: a confirmation in words only saves the preview the student was already shown. They now see this one as a preview; say it is not saved yet and ask them to press Accept.";
+
+/** Tells the model that a preview it made earlier in this turn is gone, so it does not claim both. */
+function withDropped(result: unknown, earlier: StoredPreview) {
+  const value = result as Record<string, unknown>;
+  const dropped = `The earlier preview (${earlier.title}, ${earlier.date} ${earlier.start}–${earlier.end}) is no longer shown and was not saved: only one preview fits in a reply. Say so, and offer it again after this one.`;
+  return { ...value, not_saved_earlier_preview: dropped };
+}
 
 /** Runs a tool; for an asynchronous tool the result is a promise, which callers await. */
 export function runTool(name: string, input: unknown, ctx: ToolContext): unknown {
@@ -1108,23 +1159,34 @@ export function runTool(name: string, input: unknown, ctx: ToolContext): unknown
       }
     }
     const changesCalendar = previewTools.has(tool.name);
+    // One reply shows one preview: what an earlier call of this turn proposed is replaced.
+    let earlier: StoredPreview | undefined;
     if (changesCalendar || name === "choose_event_to_move") {
+      earlier = ctx.preview;
       ctx.preview = undefined;
       ctx.choices = undefined;
     }
     let result: unknown;
+    let proposed: StoredPreview | undefined;
     if (changesCalendar && args.confirmed === true && ctx.confirmPreview) {
       result = tool.run({ ...args, confirmed: false }, ctx);
-      const saved = ctx.preview && ctx.confirmPreview(ctx.preview);
+      proposed = ctx.preview;
+      const saved = proposed && ctx.confirmPreview(proposed);
       if (saved) {
         ctx.preview = undefined;
         ctx.changed = true;
         ctx.savedReply = saved;
         result = { saved: true, confirmation: saved };
+      } else if (proposed) {
+        result = { ...(result as object), not_saved: true, note: NOT_SAVED_NOTE };
       }
     } else {
       result = tool.run(args, ctx);
+      proposed = ctx.preview;
     }
+    // Without confirmPreview a confirmed call saves at once and leaves no preview: nothing is lost then.
+    const savedAtOnce = changesCalendar && args.confirmed === true && !ctx.confirmPreview;
+    if (earlier && !savedAtOnce && JSON.stringify(earlier.change) !== JSON.stringify(proposed?.change)) result = withDropped(result, earlier);
     if (result instanceof Promise) return result.then((value) => modelResult(value)).catch((err: Error) => modelResult({ error: err.message }));
     const value = modelResult(result);
     if (supportsCard && value && typeof value === "object") {

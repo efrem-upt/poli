@@ -5,7 +5,7 @@ import { isEmail } from "../export-email";
 import { memberEvent, myGroupEvents, respondToEvent } from "../group-events";
 import { availabilityDays, hourViews, planningRange } from "../planning-range";
 import { createGroupEvent, groupAvailability } from "../group-planning";
-import { availabilityAt, listPeople, matchPeople, ownBusyAt, personBusy, personGroup, type Person } from "../people";
+import { availabilityAt, listPeople, matchPeople, namesPerson, ownBusyAt, personBusy, personGroup, type Person } from "../people";
 import { removeSavedContact } from "../saved-contacts";
 import { describeGroup, findGroups, ownCohort } from "../schedule";
 import { DAY_NAMES, addDays, formatMinutes, nowLocal, weekday } from "../time";
@@ -120,7 +120,8 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
       return {
         linked_accounts: people.filter((p) => p.kind === "account").map((p) => ({ name: p.name, group: personGroup(p) })),
         requests_to_answer: accounts.filter((c) => !c.accepted && c.requestedBy !== user.id).map((c) => ({ name: c.name, email: c.email })),
-        requests_sent: accounts.filter((c) => !c.accepted && c.requestedBy === user.id).map((c) => ({ name: c.name, email: c.email })),
+        // No address: a request sent from the directory went to someone who never shared theirs.
+        requests_sent: accounts.filter((c) => !c.accepted && c.requestedBy === user.id).map((c) => ({ name: c.name })),
         saved_people: people.filter((p) => p.kind === "saved").map((p) => ({ name: p.name, group: personGroup(p) ?? "group no longer in the timetable" })),
         note: people.length ? undefined : "No contacts yet. The student can invite someone by e-mail (invite_contact) or tell you a friend's group (save_contact).",
       };
@@ -216,6 +217,14 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
     run(input, ctx) {
       const email = str(input.email);
       if (!email || !isEmail(email)) return { error: "A valid e-mail address is needed." };
+      // Nothing is sent to someone already linked, or with a request waiting either way.
+      const { person } = lookupContact(email);
+      const link = person && contactList(ctx.user.id).find((c) => c.id === person.id);
+      if (link) {
+        if (link.accepted) return { error: "Nothing was sent: they are already linked contacts.", contact: link.name };
+        if (link.requestedBy === ctx.user.id) return { error: "Nothing was sent: the student's request to them is already waiting for an answer.", contact: link.name };
+        return { error: "Nothing was sent: they have already sent the student a request, which the student has to answer. Ask whether to accept it and use answer_contact_request.", sender: link.name };
+      }
       if (input.confirmed !== true) return {
         needs_confirmation: `Ask whether to send this contact request and explain what acceptance shares. ${sharingNotice(ctx)} Call again with confirmed: true only after a yes.`,
         recipient: email,
@@ -241,7 +250,8 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
       const q = fold(str(input.person) ?? "");
       if (!q || typeof input.accept !== "boolean") return { error: "Say whose request and whether to accept it." };
       const incoming = contactList(ctx.user.id).filter((c) => !c.accepted && c.requestedBy !== ctx.user.id);
-      const hits = incoming.filter((c) => fold(c.name).includes(q) || fold(c.email) === q);
+      const named = incoming.filter((c) => fold(c.name) === q || fold(c.email) === q);
+      const hits = named.length ? named : incoming.filter((c) => namesPerson(c.name, q));
       if (!hits.length) return { error: "No waiting request from that person.", waiting: incoming.map((c) => c.name) };
       if (hits.length > 1) return { error: "Several requests match; ask which one.", candidates: hits.map((c) => `${c.name} (${c.email})`) };
       if (input.accept && input.confirmed !== true) return {
@@ -266,8 +276,9 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
       const name = str(input.person);
       if (!name) return { error: "Say which contact." };
       const q = fold(name);
-      const pendingOut = contactList(ctx.user.id).filter((c) => !c.accepted && c.requestedBy === ctx.user.id && (fold(c.name).includes(q) || fold(c.email) === q));
-      const hits = matchPeople(listPeople(ctx.user.id), name);
+      // Saved people and waiting requests go at once, so the name has to be theirs: "Mariana" is not Ana.
+      const pendingOut = contactList(ctx.user.id).filter((c) => !c.accepted && c.requestedBy === ctx.user.id && (namesPerson(c.name, q) || fold(c.email) === q));
+      const hits = matchPeople(listPeople(ctx.user.id), name).filter((p) => namesPerson(p.name, name));
       if (hits.length + pendingOut.length > 1) {
         return { error: "Several contacts match; ask which one.", candidates: [...hits.map((p) => `${p.name} (${p.kind === "account" ? "linked account" : "saved person"})`), ...pendingOut.map((c) => `${c.name} (request sent)`)] };
       }

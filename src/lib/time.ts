@@ -49,6 +49,29 @@ export function mondayOf(date: string): string {
   return addDays(date, 1 - weekday(date));
 }
 
+/** The Sunday of a date's week. */
+export function weekEnd(date: string): string {
+  return addDays(mondayOf(date), 6);
+}
+
+/**
+ * The last day a term's calendar can hold something: the end of its exam session, else the Sunday
+ * of its last teaching week. The semester ends on a Friday, and a Saturday class still belongs to it.
+ */
+export function termEnd({ endDate, examEnd }: { endDate: string; examEnd: string | null }): string {
+  const teaching = weekEnd(endDate);
+  return examEnd && examEnd > teaching ? examEnd : teaching;
+}
+
+/**
+ * Until when a session keeps a person busy. One published with a start time alone (end <= start)
+ * counts as two hours; the times shown stay as published. `busyUntil` is for a block that merges
+ * several commitments and whose published end does not say this.
+ */
+export function busyEnd({ startMin, endMin, busyUntil }: { startMin: number; endMin: number; busyUntil?: number }): number {
+  return busyUntil ?? (endMin > startMin ? endMin : Math.min(startMin + 120, 1440));
+}
+
 export function daysBetween(from: string, to: string): number {
   return Math.round((utc(to).getTime() - utc(from).getTime()) / 86_400_000);
 }

@@ -27,6 +27,8 @@ export interface BusyTime {
   date: string;
   startMin: number;
   endMin: number;
+  /** See `busyEnd`: set when the published end does not say how long they are taken. */
+  busyUntil?: number;
   /** A class or exam title; null when the time is private. */
   what: string | null;
   /** Where it is held, when the person shares that too. */
@@ -50,19 +52,32 @@ export function listPeople(userId: string): Person[] {
   return [...accounts, ...saved];
 }
 
+const words = (s: string) => fold(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
 /**
- * People whose name matches a loose query. An exact name wins outright; otherwise any
- * name that contains the query or one of whose words starts with it ("Ana" finds
- * "Ana Pop", "pop" finds her too).
+ * Whether every word of the query begins a word of the name: "ana", "pop" and "Ana P" mean
+ * Ana Pop, while "ana" does not mean Mariana. The rule for anything that acts on a person.
+ */
+export function namesPerson(name: string, query: string): boolean {
+  const parts = words(name);
+  const asked = words(query);
+  return asked.length > 0 && asked.every((q) => parts.some((word) => word.startsWith(q)));
+}
+
+/**
+ * People whose name matches a loose query. An exact name wins outright; otherwise the names
+ * the query begins the words of ("Ana" finds "Ana Pop", "pop" finds her too), and those the
+ * query holds whole, as words ("Ana Pop" finds a saved "Ana"; "Mariana" does not).
  */
 export function matchPeople(people: Person[], query: string): Person[] {
   const q = fold(query);
   if (!q) return [];
   const exact = people.filter((p) => fold(p.name) === q);
   if (exact.length) return exact;
+  const asked = ` ${words(q).join(" ")} `;
   return people.filter((p) => {
-    const name = fold(p.name);
-    return name.split(/\s+/).some((word) => word.startsWith(q)) || (q.length >= 3 && (name.includes(q) || q.includes(name)));
+    const name = words(p.name).join(" ");
+    return namesPerson(p.name, q) || (q.length >= 3 && !!name && asked.includes(` ${name} `));
   });
 }
 
@@ -81,6 +96,7 @@ export function personBusy(person: Person, from: string, to: string): BusyTime[]
   // contactEvents has already left out what this person does not share.
   return contactEvents(person, from, to).map((event) => ({
     date: event.date, startMin: event.startMin, endMin: event.endMin,
+    ...(event.busyUntil ? { busyUntil: event.busyUntil } : {}),
     what: event.kind === "busy" ? null : event.title,
     room: event.kind === "busy" ? null : event.room,
   }));

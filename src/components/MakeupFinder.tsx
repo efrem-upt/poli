@@ -21,7 +21,7 @@ interface Session {
 }
 
 /** Other groups' sessions of a lab the student missed, the ones that fit their timetable first. */
-export function MakeupFinder({ course, kind, onClose }: { course: string; kind: string; onClose: () => void }) {
+export function MakeupFinder({ course, courseId, kind, onClose }: { course: string; courseId?: number; kind: string; onClose: () => void }) {
   const messages = useT();
   const t = messages.study.makeup;
   const locale = useLocale();
@@ -30,14 +30,14 @@ export function MakeupFinder({ course, kind, onClose }: { course: string; kind: 
 
   useEffect(() => {
     let alive = true;
-    fetch(`/api/makeup?course=${encodeURIComponent(course)}&kind=${encodeURIComponent(kind)}`)
+    fetch(`/api/makeup?course=${encodeURIComponent(course)}&kind=${encodeURIComponent(kind)}${courseId ? `&courseId=${courseId}` : ""}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((data: { sessions: Session[] }) => alive && setSessions(data.sessions))
       .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
     };
-  }, [course, kind]);
+  }, [course, courseId, kind]);
 
   return (
     <Modal title={t.title(`${course} · ${kindLabel(kind, locale)}`)} onClose={onClose}>
@@ -78,7 +78,7 @@ export function MakeupFinder({ course, kind, onClose }: { course: string; kind: 
 }
 
 /** A small button that opens the finder; for server-rendered lists. */
-export function MakeupButton({ course, kind, className = "" }: { course: string; kind: string; className?: string }) {
+export function MakeupButton({ course, courseId, kind, className = "" }: { course: string; courseId?: number; kind: string; className?: string }) {
   const t = useT().study;
   const [open, setOpen] = useState(false);
   return (
@@ -86,7 +86,7 @@ export function MakeupButton({ course, kind, className = "" }: { course: string;
       <button type="button" className={`text-xs font-medium text-brand-700 hover:underline ${className}`} onClick={() => setOpen(true)}>
         {t.labs.findMakeup}
       </button>
-      {open && <MakeupFinder course={course} kind={kind} onClose={() => setOpen(false)} />}
+      {open && <MakeupFinder course={course} courseId={courseId} kind={kind} onClose={() => setOpen(false)} />}
     </>
   );
 }

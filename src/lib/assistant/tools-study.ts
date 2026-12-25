@@ -13,7 +13,8 @@ import { currentSemester, eventsBetween, studentWeek } from "../schedule";
 import { semesterOverview } from "../semester-overview";
 import { clearStudyPlan, proposeStudyPlan, saveStudyPlan, studyBlocks } from "../study-plan";
 import { DAY_NAMES, addDays, describeWeeks, formatMinutes, nowLocal, weekday } from "../time";
-import { brief, dated, fold, isDate, num, parseClock, professorWeeks, span, str, weekSet, type AssistantTool } from "./toolkit";
+import { courseMatcher } from "./course-match";
+import { brief, dated, fold, isDate, num, parseClock, professorWeeks, span, str, studentCourses, weekSet, type AssistantTool } from "./toolkit";
 
 /** Tools about studying: which labs run this week, making up a missed lab, the exam study plan, attendance. */
 
@@ -40,9 +41,9 @@ export const STUDY_TOOLS: AssistantTool[] = [
       const kinds = Array.isArray(input.kinds) ? input.kinds.flatMap((k) => (k === "lab" || k === "seminar" || k === "project" ? [k as Kind] : [])) : [];
       const week = practicalsInWeek(user, date, kinds.length ? kinds : undefined, isLocale(input.language) ? input.language : locale);
       const course = str(input.course);
-      const wanted = (title: string, abbr: string | null) => !course || [fold(title), fold(abbr ?? "")].some((n) => n && (n.includes(fold(course)) || fold(course).includes(n)));
-      const running = week.running.filter((e) => wanted(e.title, e.abbr));
-      const skipped = week.skipped.filter((e) => wanted(e.title, e.abbr));
+      const wanted = course ? courseMatcher(course, [...studentCourses(user), ...week.running, ...week.skipped]) : () => true;
+      const running = week.running.filter(wanted);
+      const skipped = week.skipped.filter(wanted);
       // A session the professor cancelled or moved away looks like a skipped week otherwise.
       const semester = currentSemester();
       const mine = semester && skipped.length ? studentWeek(user, semester) : [];
@@ -257,9 +258,10 @@ export const STUDY_TOOLS: AssistantTool[] = [
       const kind = str(input.kind);
       const start = parseClock(input.start);
       const day = eventsBetween(ctx.user, input.date, input.date);
+      const means = q ? courseMatcher(q, [...studentCourses(ctx.user), ...day.filter((e) => e.type !== "personal")]) : () => true;
       let hits = day.filter(
         (e) =>
-          (!q || [fold(e.title), fold(e.abbr ?? "")].some((n) => n && (n === q || n.includes(q) || (q.length > 3 && q.includes(n) && n.length > 2)))) &&
+          means(e) &&
           // "exam" also finds a professor's test: students use the two words for the same thing.
           (!kind || e.kind === kind || (kind === "exam" && e.type === "exam")) &&
           (start === undefined || e.startMin === start),
@@ -293,11 +295,11 @@ export const STUDY_TOOLS: AssistantTool[] = [
       "The student's marked attendance and missed dates, plus this semester's classes, their attendance goals, and how many more sessions each needs. Includes classes without marks or goals. Use the activity_id to set a goal.",
     input_schema: { type: "object", properties: { course: { type: "string", description: "Only activities of this course (name or acronym)." } } },
     run(input, { user, locale }) {
-      const q = fold(str(input.course) ?? "");
-      const matches = (activity: { title: string; abbr: string | null }) =>
-        !q || [fold(activity.title), fold(activity.abbr ?? "")].some((n) => n && (n.includes(q) || q.includes(n)));
-      const summary = summarizeAttendance(attendanceRecords(user.id).filter(matches));
+      const course = str(input.course);
+      const records = attendanceRecords(user.id);
       const { goals, available } = attendanceGoalOverview(user, currentSemester(), locale ?? user.locale ?? "ro");
+      const matches = course ? courseMatcher(course, [...studentCourses(user), ...goals, ...available]) : () => true;
+      const summary = summarizeAttendance(records.filter(matches));
       return {
         marked: summary.attended + summary.missed,
         attended: summary.attended,

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowRight, CalendarClock, CalendarDays, CalendarPlus, ChevronDown, Clock3, GraduationCap, ListClock, Navigation, Volume2 } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { useLocale, useT } from "@/i18n/client";
-import { eventEditorTime } from "@/lib/assistant/selection";
+import { eventEditorTime, slotTaken } from "@/lib/assistant/selection";
 import type { CardEvent, CardSlot, ReplyCard } from "@/lib/assistant/reply-card";
 import { campusJourneyHref } from "@/lib/campuspath/links";
 import { kindLabel, kindStyle } from "@/lib/kinds";
@@ -122,7 +122,7 @@ function FreeTimes({ card, canPlan }: { card: Extract<ReplyCard, { type: "free" 
       const slotStart = h * 60 + m;
       const start = slot.date === current.date ? Math.max(slotStart, current.minutes) : slotStart;
       const end = Math.min(start + 60, slotStart + slot.minutes, 1439);
-      if (slot.date < current.date || start >= end || events.some((e) => e.startMin < end && e.endMin > start)) {
+      if (slot.date < current.date || start >= end || slotTaken(events, start, end)) {
         setNotice(t.assistant.cards.slotChanged);
       } else {
         setDraft({ date: slot.date, start, end });

@@ -6,7 +6,7 @@ import { getDb } from "@/db";
 import { passwordResets, sessions, users } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import { auth } from "@/i18n/messages/auth";
-import { hashPassword, newFeedToken, normalizeEmail, type User } from "./auth";
+import { clearLoginFailures, hashPassword, newFeedToken, normalizeEmail, type User } from "./auth";
 import { mailConfigured, sendMail } from "./mail";
 
 /**
@@ -102,16 +102,20 @@ export function resetTarget(token: string): Pick<User, "id" | "email" | "name"> 
  */
 export function resetPassword(token: string, password: string): boolean {
   const db = getDb();
-  return db.transaction((tx) => {
+  const email = db.transaction((tx) => {
     const target = resetTarget(token);
-    if (!target) return false;
+    if (!target) return null;
     const now = new Date().toISOString();
     const claimed = tx.update(passwordResets).set({ usedAt: now }).where(and(eq(passwordResets.id, sha256(token)), isNull(passwordResets.usedAt))).run();
-    if (claimed.changes === 0) return false;
+    if (claimed.changes === 0) return null;
     tx.update(users).set({ passwordHash: hashPassword(password), feedToken: newFeedToken() }).where(eq(users.id, target.id)).run();
     // Retain spent links until expiry so that a reset does not replenish the mail quota.
     tx.update(passwordResets).set({ usedAt: now }).where(and(eq(passwordResets.userId, target.id), isNull(passwordResets.usedAt))).run();
     tx.delete(sessions).where(eq(sessions.userId, target.id)).run();
-    return true;
+    return target.email;
   });
+  if (email === null) return false;
+  // Wrong guesses at the old password must not keep the new one out. The per-client count stays.
+  clearLoginFailures(email);
+  return true;
 }

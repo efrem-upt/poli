@@ -12,7 +12,9 @@ import { readSponsoredSlot, sponsoredReach } from "@/lib/sponsored-events";
 
 const details = z.object({
   draftId: z.uuid(), title: z.string().trim().min(1).max(120), sponsor: z.string().trim().min(1).max(100),
-  location: z.string().trim().max(200).default(""), description: z.string().trim().max(600).default(""),
+  location: z.string().trim().max(200).default(""),
+  // A form sends line breaks as CRLF, while the textarea counts each as one character.
+  description: z.string().transform((value) => value.replace(/\r\n?/g, "\n").trim()).pipe(z.string().max(600)).default(""),
 });
 
 export async function checkSponsoredAvailability(form: FormData) {

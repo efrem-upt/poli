@@ -112,13 +112,13 @@ export function respondToEvent(invite: Invite, who: Respondent, response: Exclud
       .where(and(eq(eventParticipants.eventId, event.id), identity)).get();
     const account = who.userId ? seat(eq(eventParticipants.userId, who.userId)) : undefined;
     if (!publicLink && !account) throw new InvitationError("unavailable");
-    const hash = publicLink && who.guestKey ? guestHash(who.guestKey) : null;
+    const hash = who.guestKey ? guestHash(who.guestKey) : null;
     const guest = hash ? seat(eq(eventParticipants.guestKeyHash, hash)) : undefined;
 
     if (event.outcome !== event.status) {
       tx.update(groupEvents).set({ status: event.outcome }).where(eq(groupEvents.id, event.id)).run();
     }
-    if (event.outcome === "expired") return false;
+    if (event.outcome === "expired") return null;
 
     if (who.userId !== undefined) {
       // A guest who later signs in keeps one seat, including any original invitation.
@@ -141,7 +141,8 @@ export function respondToEvent(invite: Invite, who: Respondent, response: Exclud
         tx.update(groupEvents).set({ status: "confirmed" }).where(eq(groupEvents.id, event.id)).run();
       }
     }
-    return true;
+    return event.id;
   }, { behavior: "immediate" });
   if (!saved) throw new InvitationError("expired");
+  return saved;
 }

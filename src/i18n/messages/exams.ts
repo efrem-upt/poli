@@ -8,6 +8,8 @@ const en = {
       `Exam dates for your programme and year at ${faculty ?? "your faculty"}.`,
     noneBooked:
       "No exam is booked for your specialization and year yet. Faculties fill in the session calendar as the exam period approaches. Search below to see what has been published so far.",
+    noneUpcoming:
+      "You have no upcoming exams: the ones listed for you have already taken place. New dates appear here as your faculty publishes them.",
     noneImported:
       "Your faculty’s exam dates aren’t available here yet. Check the faculty announcements for the latest schedule.",
     searchHeading: (faculty: string | null) => `Search all exams${faculty ? ` at ${faculty}` : ""}`,
@@ -47,7 +49,7 @@ const en = {
     today: (course: string, time: string, where: string, what: string) => `${course} ${what} today at ${time}, ${where}. You've got this! 💪`,
     tomorrow: (course: string, time: string, where: string, what: string) => `${course} ${what} tomorrow at ${time}, ${where}.`,
     soon: (course: string, days: number, where: string, what: string) => `${course} ${what} in ${days} days, ${where}.`,
-    week: (course: string, days: number, what: string) => `${course} ${what} next week: ${days} days to go.`,
+    week: (course: string, days: number, what: string) => `${course} ${what} in ${days} days.`,
     later: (course: string, days: number, what: string) => `${course} ${what} in ${days} days. Plenty of time to plan.`,
   },
   tips: {
@@ -91,6 +93,8 @@ const ro: typeof en = {
       `Examenele tale publicate de ${faculty ?? "facultatea ta"} pentru specializarea și anul tău, cu câteva sfaturi de la Poli.`,
     noneBooked:
       "Încă nu e programat niciun examen pentru specializarea și anul tău. Facultățile completează calendarul sesiunii pe măsură ce se apropie examenele. Caută mai jos ca să vezi ce s-a publicat până acum.",
+    noneUpcoming:
+      "Nu mai ai examene în perioada următoare: cele programate pentru tine au avut deja loc. Datele noi apar aici pe măsură ce le publică facultatea.",
     noneImported:
       "Datele examenelor nu sunt încă disponibile aici. Verifică anunțurile facultății pentru programul actualizat.",
     searchHeading: (faculty: string | null) => `Caută în toate examenele${faculty ? ` de la ${faculty}` : ""}`,
@@ -129,7 +133,7 @@ const ro: typeof en = {
     today: (course: string, time: string, where: string, what: string) => `${what} la ${course} azi la ${time}, ${where}. Te descurci! 💪`,
     tomorrow: (course: string, time: string, where: string, what: string) => `${what} la ${course} mâine la ${time}, ${where}.`,
     soon: (course: string, days: number, where: string, what: string) => `${what} la ${course} în ${zile(days)}, ${where}.`,
-    week: (course: string, days: number, what: string) => `${what} la ${course} săptămâna viitoare: mai ai ${zile(days)}.`,
+    week: (course: string, days: number, what: string) => `${what} la ${course} în ${zile(days)}.`,
     later: (course: string, days: number, what: string) => `${what} la ${course} în ${zile(days)}. Ai timp să-ți faci un plan.`,
   },
   tips: {

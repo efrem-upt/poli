@@ -1,6 +1,9 @@
 import { formatDate, formatTimeSlot } from "@/lib/time";
 import type { Locale } from "@/i18n/config";
 
+/** The last day the date pickers offer: the same bound the teaching functions hold to. */
+export { termEnd } from "@/lib/time";
+
 /** Past any term: the teaching functions stop at the term's end themselves. */
 export const REST_OF_TERM = "9999-12-31";
 
@@ -10,9 +13,6 @@ export function isDate(value: unknown): value is string {
   const at = Date.parse(`${value}T00:00:00Z`);
   return !Number.isNaN(at) && new Date(at).toISOString().startsWith(value);
 }
-
-export const termEnd = (s: { endDate: string; examEnd: string | null }) =>
-  s.examEnd && s.examEnd > s.endDate ? s.examEnd : s.endDate;
 
 /** Not capitalised: Romanian writes day names small in the middle of a sentence. */
 export const shortDate = (date: string, locale: Locale) =>

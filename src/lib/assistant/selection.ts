@@ -1,5 +1,12 @@
-import { formatMinutes } from "../time";
+import type { CalEvent } from "../schedule";
+import { busyEnd, formatMinutes } from "../time";
 import type { CardEvent, ReplyCard } from "./reply-card";
+
+/** Whether the calendar now holds something in the hour a free-time card offers to plan. */
+export function slotTaken(events: CalEvent[], start: number, end: number): boolean {
+  // University events give way to the student's own bookings, and the free times leave them out.
+  return events.some((e) => e.type !== "upt" && e.startMin < end && busyEnd(e) > start);
+}
 
 /** Short spoken answers refer to the options in the order they appeared. */
 export function optionIndex(message: string): number | undefined {

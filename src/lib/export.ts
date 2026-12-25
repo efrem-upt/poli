@@ -10,8 +10,10 @@ import { settings } from "@/i18n/messages/settings";
 import { sponsoredNote } from "@/i18n/messages/sponsored";
 import type { User } from "./auth";
 import type { CalendarTime, CalendarTiming } from "./calendar-types";
-import { calendarSlices, campusDate, instant, personalTimes, timingOf } from "./calendar-timing";
+import { calendarSlices, campusDate, hasOccurrence, instant, personalTimes, timingOf } from "./calendar-timing";
 import { isProfessorUid } from "./class-changes";
+import { localFields } from "./google-event";
+import { instanceText } from "./google-schedule";
 import { sharedEventsFor } from "./group-events";
 import { isPublicHoliday } from "./holidays";
 import { kindLabel } from "./kinds";
@@ -20,7 +22,7 @@ import {
   currentSemester, examsForUser, extraSessions, occurrenceMoves, placeResolver, professorChanges, replacedKey,
   savedSponsoredEvents, studentWeek, type Semester,
 } from "./schedule";
-import { TIME_ZONE, addDays, describeWeeks, formatDate, isDatedMeeting, mondayOf, weekMatches, weekday } from "./time";
+import { TIME_ZONE, addDays, describeWeeks, formatDate, isDatedMeeting, mondayOf, termEnd, weekEnd, weekMatches, weekday } from "./time";
 import { isUptSubscriber, matchingUptEvents } from "./upt-events";
 
 /**
@@ -64,7 +66,7 @@ function recurring(semester: Semester, day: number, weeks: string): { first: str
   }
   const dates = semester.weeks
     .map((monday, i) => ({ date: addDays(monday, day - 1), week: i + 1 }))
-    .filter((d) => weekMatches(weeks, d.week) && d.date >= semester.startDate && d.date <= semester.endDate)
+    .filter((d) => weekMatches(weeks, d.week) && d.date >= semester.startDate && d.date <= weekEnd(semester.endDate))
     .map((d) => d.date);
   const wanted = new Set(dates.filter((date) => !isPublicHoliday(date)));
   if (!wanted.size) return null;
@@ -104,8 +106,11 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
       const moves = once.filter((o) => o.entryId === e.entryId && !professor.replaced.has(replacedKey(o.entryId, o.date)));
       const replaced: string[] = [];
       let remaining = 0;
-      const skipped = new Set([...(r?.exdates ?? []), ...moves.map((o) => o.date)]);
+      const skipped = new Set(r?.exdates);
+      // By week: after a weekly move to another day, a one-week move's date is no longer in the series.
+      const movedWeeks = new Set(moves.map((o) => mondayOf(o.date)));
       for (let date = r?.first; r && date && date <= r.until; date = addDays(date, 7)) {
+        if (movedWeeks.has(mondayOf(date))) skipped.add(date);
         if (professor.replaced.has(replacedKey(e.entryId, date))) {
           skipped.add(date);
           replaced.push(mondayOf(date));
@@ -125,7 +130,7 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
           // Weeks moved to another time are left out of the series and exported on their own.
           exdates: [...skipped].sort(),
           ...(replaced.length ? { replacedWeeks: replaced } : {}),
-          ...(moves.length ? { movedWeeks: moves.map((o) => mondayOf(o.date)) } : {}),
+          ...(moves.length ? { movedWeeks: [...movedWeeks] } : {}),
         });
       }
       for (const o of moves) {
@@ -182,14 +187,14 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
       alarms: EXAM_ALARMS,
     });
   }
-  const horizon = semester ? (semester.examEnd ?? semester.endDate) : addDays(new Date().toISOString().slice(0, 10), 120);
+  const horizon = semester ? termEnd(semester) : addDays(new Date().toISOString().slice(0, 10), 120);
   for (const p of getDb().select().from(personalEvents).where(eq(personalEvents.userId, user.id)).all()) {
     if (p.date) {
       items.push({ uid: `personal-${p.id}`, title: p.title, description: p.description ?? "", calendarTiming: p.calendarTiming ?? undefined, location: p.location ?? "", date: p.date, startMin: p.startMin, endMin: p.endMin });
     } else if (p.day) {
       const start = semester?.startDate ?? new Date().toISOString().slice(0, 10);
       const first = addDays(start, (p.day - weekday(start) + 7) % 7);
-      items.push({ uid: `personal-${p.id}`, title: p.title, description: "", location: p.location ?? "", date: first, startMin: p.startMin, endMin: p.endMin, until: horizon, exdates: [] });
+      items.push({ uid: `personal-${p.id}`, title: p.title, description: p.description ?? "", location: p.location ?? "", date: first, startMin: p.startMin, endMin: p.endMin, until: horizon, exdates: [] });
     }
   }
   for (const e of sharedEventsFor(user.id)) {
@@ -237,6 +242,7 @@ export function exportItems(user: User, locale: Locale = user.locale ?? "en"): E
       ...(changes?.reminders ? { alarms: changes.reminders.overrides?.filter(o => o.method === "popup").map(o => o.minutes) } : {}),
     };
     const instances = exceptions.filter(ex => ex.parentId === link.googleId);
+    const series = timing ?? localFields(item).timing;
     const excludedStarts = instances.flatMap(ex => ex.event.originalStartTime ? [ex.event.originalStartTime] : []);
     // A series the student moved in Google still leaves out the weeks changed in Poli.
     if (timing) excludedStarts.push(...startsInWeeks(timing, [...(item.replacedWeeks ?? []), ...(item.movedWeeks ?? [])]));
@@ -244,10 +250,12 @@ export function exportItems(user: User, locale: Locale = user.locale ?? "en"): E
       // What a professor set for a week, or a later one-week move in Poli, wins over this edit.
       const original = event.originalStartTime;
       const leftOut = [...(item.replacedWeeks ?? []), ...(item.movedWeeks ?? [])];
-      if (event.status === "cancelled" || (original && leftOut.includes(mondayOf(campusDate(original))))) return [];
+      // Nor does an edit of a date the series no longer meets on, after it was moved.
+      if (event.status === "cancelled" || (original && (leftOut.includes(mondayOf(campusDate(original))) || !hasOccurrence(series, original)))) return [];
       const timing = timingOf(event);
-      return [{ uid: "instance-" + event.id, title: event.summary ?? master.title, location: event.location ?? master.location,
-        description: event.description ?? master.description, ...personalTimes(timing), calendarTiming: timing, alarms: master.alarms }];
+      const own = instanceText(event, link.base);
+      return [{ uid: "instance-" + event.id, title: own.summary ?? master.title, location: own.location ?? master.location,
+        description: own.description ?? master.description, ...personalTimes(timing), calendarTiming: timing, alarms: master.alarms }];
     });
     return [{ ...master, excludedStarts }, ...moved];
   });

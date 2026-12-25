@@ -105,7 +105,7 @@ const ro: typeof en = {
     example: "de ex. 8",
     unit: "prezențe",
     attendedCount: (n) => `${n} ${plural("ro", n, { one: "prezență", few: "prezențe", other: "de prezențe" })}`,
-    progress: (n, minimum) => `${n} din ${minimum} prezențe necesare`,
+    progress: (n, minimum) => `${n} din ${minimum} ${plural("ro", minimum, { one: "prezență necesară", few: "prezențe necesare", other: "de prezențe necesare" })}`,
     remaining: (n) => n === 1 ? "Încă o prezență" : `Încă ${n} ${plural("ro", n, { one: "prezență", few: "prezențe", other: "de prezențe" })}`,
     sessionsToCome: (n) => (n === 1 ? "Mai e o ședință în acest semestru." : `Mai sunt ${n} ${plural("ro", n, { one: "ședință", few: "ședințe", other: "de ședințe" })} în acest semestru.`),
     needsPastMarks: (n, unmarked) =>

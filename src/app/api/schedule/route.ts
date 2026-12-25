@@ -5,7 +5,7 @@ import { occurrenceOverrides, personalEvents, userOverrides } from "@/db/schema"
 import { getT } from "@/i18n/server";
 import { getUser } from "@/lib/auth";
 import { queueGoogleSync } from "@/lib/google-worker";
-import { resetGoogleClass } from "@/lib/google-schedule";
+import { resetGoogleClass, supersedeGoogleMove } from "@/lib/google-schedule";
 import { editedInterval, personalTimes } from "@/lib/calendar-timing";
 import { professorWeeks } from "@/lib/assistant/toolkit";
 import { currentSemester, studentOwnsEntry, studentWeek } from "@/lib/schedule";
@@ -88,6 +88,7 @@ export async function POST(request: Request) {
         .values({ userId: user.id, entryId: body.entryId, ...patch })
         .onConflictDoUpdate({ target: [userOverrides.userId, userOverrides.entryId], set: { ...patch, updatedAt: new Date().toISOString() } })
         .run();
+      if (body.action === "move") supersedeGoogleMove(user.id, body.entryId, { time: true, room: body.room || null });
       break;
     }
     case "reset":
@@ -126,8 +127,9 @@ export async function POST(request: Request) {
       if ((endDate && body.date && endDate < body.date) || (!body.allDay && !multiDay && body.endMin <= body.startMin)
         || (!body.date && (body.allDay || body.endDate))) return Response.json({ error: t.calendar.api.endAfterStart }, { status: 400 });
       const calendarTiming = body.date && endDate && (body.allDay || multiDay || existing?.calendarTiming)
-        ? editedInterval(body.date, endDate, body.startMin, body.endMin, !!body.allDay, existing?.calendarTiming) : null;
-      const row = { ...details, calendarTiming, ...(calendarTiming ? personalTimes(calendarTiming)
+        ? editedInterval(body.date, endDate, body.startMin, body.endMin, !!body.allDay, existing?.calendarTiming) : undefined;
+      if (calendarTiming === null) return Response.json({ error: t.calendar.api.repeatDate }, { status: 409 });
+      const row = { ...details, calendarTiming: calendarTiming ?? null, ...(calendarTiming ? personalTimes(calendarTiming)
         : { date: body.date ?? null, day: body.day ?? null, startMin: body.startMin, endMin: body.endMin }) };
       if (where) db.update(personalEvents).set(row).where(where).run();
       else db.insert(personalEvents).values({ userId: user.id, ...row }).run();

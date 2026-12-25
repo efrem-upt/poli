@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import type { DB } from "@/db";
 import { courses, entries, entryGroups, semesters, type EntryKind } from "@/db/schema";
-import { mondayOf, occursInWeek, weekday } from "./time";
+import { mondayOf, occursInWeek, termEnd, weekday, weekEnd } from "./time";
 
 /**
  * Which published meeting a professor's row is about. A row names it as the timetable
@@ -45,8 +45,7 @@ export function entryFinder(db: DB) {
         .where(and(attended, eq(courses.key, courseKey), eq(entries.kind, kind), eq(entries.day, day)))
         .all()
         .map(({ entry, semester: s }) => ({
-          entry, start: s.startDate, end: s.endDate, weeks: JSON.parse(s.teachingWeeks) as string[],
-          last: s.examEnd && s.examEnd > s.endDate ? s.examEnd : s.endDate,
+          entry, start: s.startDate, end: weekEnd(s.endDate), weeks: JSON.parse(s.teachingWeeks) as string[], last: termEnd(s),
         })));
     }
     const monday = mondayOf(date);

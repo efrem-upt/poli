@@ -1,7 +1,7 @@
 import { DateTime } from "luxon";
 import { rrulestr } from "rrule";
 import type { CalendarTime, CalendarTiming } from "./calendar-types";
-import { TIME_ZONE, addDays, daysBetween } from "./time";
+import { TIME_ZONE, addDays, daysBetween, weekday } from "./time";
 
 const stampFormat = "yyyyMMdd'T'HHmmss";
 const clock = (date: DateTime) => date.hour * 60 + date.minute;
@@ -52,18 +52,101 @@ export function editorInterval(timing: CalendarTiming) {
     endMin: allDay ? 1440 : clock(instant(timing.end).setZone(TIME_ZONE)) };
 }
 
-export function editedInterval(date: string, endDate: string, start: number, end: number, allDay: boolean, prior?: CalendarTiming | null): CalendarTiming {
+/** The interval saved by the editor. Null when the series' repeat rule cannot start on that date. */
+export function editedInterval(date: string, endDate: string, start: number, end: number, allDay: boolean, prior?: CalendarTiming | null): CalendarTiming | null {
   const at = (day: string, minutes: number, zone?: string): CalendarTime => {
     const local = DateTime.fromISO(day, { zone: TIME_ZONE }).plus({ days: minutes === 1440 ? 1 : 0 })
       .set({ hour: Math.floor(minutes % 1440 / 60), minute: minutes % 60 });
     const timeZone = zone ?? TIME_ZONE;
     return { dateTime: local.setZone(timeZone).toISO({ suppressMilliseconds: true })!, timeZone };
   };
-  return {
+  const timing: CalendarTiming = {
     start: allDay ? { date } : at(date, start, prior?.start.timeZone),
     end: allDay ? { date: addDays(endDate, 1) } : at(endDate, end, prior?.end.timeZone),
-    ...(prior?.recurrence?.length ? { recurrence: prior.recurrence } : {}),
   };
+  if (!prior?.recurrence?.length) return timing;
+  const recurrence = movedRecurrence(prior, timing);
+  return recurrence && { ...timing, recurrence };
+}
+
+const WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+const dayStamp = (date: string) => date.replaceAll("-", "");
+
+/** The wall date and time of a series point, in the zone the series repeats in. */
+function wallTime(point: CalendarTime, zone: string) {
+  if (point.date) return { date: point.date, time: null };
+  const local = instant(point).setZone(zone);
+  return { date: local.toISODate()!, time: local.toFormat("HHmmss") };
+}
+
+/** A recurrence value as written in a rule or an EXDATE line, as a moment in the series' zone. */
+function recurrencePoint(value: string, sourceZone: string, zone: string) {
+  if (value.length === 8) return DateTime.fromFormat(value, "yyyyMMdd", { zone });
+  const utc = value.endsWith("Z");
+  return DateTime.fromFormat(utc ? value.slice(0, -1) : value, stampFormat, { zone: utc ? "UTC" : sourceZone }).setZone(zone);
+}
+
+/**
+ * The repeat lines of a series whose first occurrence moves to `next`: a weekly rule's days, its
+ * end and the left-out dates move with it. Null when the rule cannot have an occurrence there.
+ */
+function movedRecurrence(prior: CalendarTiming, next: CalendarTiming): string[] | null {
+  const lines = prior.recurrence!;
+  const zone = prior.start.timeZone ?? TIME_ZONE;
+  const from = wallTime(prior.start, zone);
+  const to = wallTime(next.start, zone);
+  if (from.date === to.date && from.time === to.time) return lines;
+  const shift = daysBetween(from.date, to.date);
+  const weekly = lines.find((line) => /^RRULE:.*FREQ=WEEKLY/i.test(line));
+  // Picking another day the pattern already has ("Mon and Wed", now from Wed) only moves where the
+  // series starts. A new time that merely crosses midnight in the series' zone is not such a pick.
+  const weekdays = /BYDAY=([A-Z,]+)/i.exec(weekly ?? "")?.[1].split(",") ?? [];
+  const onPattern = campusDate(prior.start) !== campusDate(next.start)
+    && weekdays.length > 1 && weekdays.includes(WEEKDAYS[weekday(to.date) - 1]);
+  // Whole weeks of a weekly series only move its first date; its end and gaps stay where they are.
+  const days = !weekly ? shift : onPattern ? 0 : shift % 7;
+  const moved: string[] = [];
+  for (const line of lines) {
+    const colon = line.indexOf(":");
+    const header = line.slice(0, colon);
+    const value = line.slice(colon + 1);
+    const name = header.split(";")[0].toUpperCase();
+    if (name === "RRULE") {
+      const parts = new Map(value.split(";").filter(Boolean).map((part) => part.split("=") as [string, string]));
+      const pins = ["BYDAY", "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO", "BYMONTH", "BYSETPOS"].filter((key) => parts.has(key));
+      const byDay = parts.get("BYDAY")?.split(",") ?? [];
+      if (shift && !onPattern && parts.get("FREQ") === "WEEKLY" && pins.join() === "BYDAY" && byDay.every((day) => WEEKDAYS.includes(day))) {
+        const turn = (day: string) => WEEKDAYS[(WEEKDAYS.indexOf(day) + shift % 7 + 7) % 7];
+        parts.set("BYDAY", byDay.length === 1 ? WEEKDAYS[weekday(to.date) - 1] : byDay.map(turn).join(","));
+        // Every second week is counted from WKST: it turns with the days, so their pairs stay together.
+        if (byDay.length > 1 && Number(parts.get("INTERVAL") ?? 1) > 1) parts.set("WKST", turn(parts.get("WKST") ?? "MO"));
+      }
+      const until = parts.get("UNTIL");
+      if (until) {
+        let last = recurrencePoint(until, zone, zone).plus({ days });
+        if (!to.time) parts.set("UNTIL", last.toFormat("yyyyMMdd"));
+        else {
+          if (until.length === 8) last = last.endOf("day");
+          // A later hour must not fall past the end on the series' last day.
+          else if (from.time && last.toFormat("HHmmss") >= from.time && last.toFormat("HHmmss") < to.time) {
+            last = DateTime.fromFormat(last.toFormat("yyyyMMdd") + to.time, "yyyyMMddHHmmss", { zone });
+          }
+          parts.set("UNTIL", last.toUTC().toFormat("yyyyMMdd'T'HHmmss'Z'"));
+        }
+      }
+      moved.push("RRULE:" + [...parts].map(([key, part]) => key + "=" + part).join(";"));
+    } else if ((name === "EXDATE" || name === "RDATE") && !/VALUE=PERIOD/i.test(header)) {
+      const sourceZone = /;TZID=([^;]+)/i.exec(header)?.[1] ?? zone;
+      const dates = value.split(",").map((v) => dayStamp(recurrencePoint(v, sourceZone, zone).plus({ days }).toISODate()!));
+      moved.push(to.time ? `${name};TZID=${zone}:${dates.map((d) => d + "T" + to.time).join(",")}` : `${name};VALUE=DATE:${dates.join(",")}`);
+    } else if (shift) return null;
+    else moved.push(line);
+  }
+  // A monthly or yearly rule fixes its own days, and a series may already have ended by then.
+  const date = campusDate(next.start);
+  const rules = moved.filter((line) => /^RRULE:/i.test(line));
+  if (shift && !calendarSlices({ ...next, recurrence: rules }, date, date).some((s) => s.originalDate === date)) return null;
+  return moved;
 }
 
 // Let RRule expand wall-clock occurrences in the series' own zone. Convert to real instants
@@ -89,6 +172,13 @@ export interface CalendarSlice { date: string; startMin: number; endMin: number;
 
 export function occurrenceKey(point: CalendarTime) {
   return point.date ?? instant(point).toUTC().toISO({ suppressMilliseconds: true })!;
+}
+
+/** Whether a series still has the occurrence a single-date edit was made on. */
+export function hasOccurrence(timing: CalendarTiming, original: CalendarTime) {
+  const date = campusDate(original);
+  const key = occurrenceKey(original);
+  return calendarSlices(timing, date, date).some((slice) => slice.occurrence === key);
 }
 
 /** Expand and clip to inclusive campus dates, splitting overnight and all-day events at midnight. */

@@ -17,7 +17,7 @@ import {
   extractLinks,
   matchesSemester,
 } from "./discover";
-import { loadHtmlTables, loadWorkbook, type Grid } from "./grid";
+import { hasTable, loadHtmlTables, loadWorkbook, type Grid } from "./grid";
 import { fetchText, fetchUrl } from "./http";
 import { parseTimetable } from "./timetable";
 import { readPdf } from "./pdf";
@@ -83,9 +83,10 @@ class RunLog {
   }
 }
 
-/** Fetches a spreadsheet source and returns its sheets as grids. */
-export async function loadGrids(source: Pick<DiscoveredSource, "url" | "format">): Promise<{ grids: Grid[]; hash: string }> {
+/** Fetches a spreadsheet source and returns its sheets as grids, naming the listed tabs that returned no table. */
+export async function loadGrids(source: Pick<DiscoveredSource, "url" | "format">): Promise<{ grids: Grid[]; hash: string; tableless: string[] }> {
   const hash = createHash("sha1");
+  const tableless: string[] = [];
   if (source.format === "gsheet") {
     // Published Google Sheets render client-side; the per-tab "sheet" endpoint still
     // returns a plain HTML table (with merged cells, which CSV export would lose).
@@ -99,9 +100,11 @@ export async function loadGrids(source: Pick<DiscoveredSource, "url" | "format">
     for (const gid of gids) {
       const { text } = await fetchText(`${base}/pubhtml/sheet?headers=false&gid=${gid}`);
       hash.update(text);
-      grids.push(...loadHtmlTables(text, `gid ${gid}`));
+      const tables = loadHtmlTables(text, `gid ${gid}`);
+      if (!tables.length && !hasTable(text)) tableless.push(`gid ${gid}`);
+      grids.push(...tables);
     }
-    return { grids, hash: hash.digest("hex") };
+    return { grids, hash: hash.digest("hex"), tableless };
   }
   const res = await fetchUrl(downloadUrl(source));
   hash.update(res.body);
@@ -109,7 +112,7 @@ export async function loadGrids(source: Pick<DiscoveredSource, "url" | "format">
   if (res.body.subarray(0, 2).toString("latin1") !== "PK") {
     throw new Error("The link did not return an Excel workbook (it may require signing in).");
   }
-  return { grids: await loadWorkbook(res.body), hash: hash.digest("hex") };
+  return { grids: await loadWorkbook(res.body), hash: hash.digest("hex"), tableless };
 }
 
 async function discover(
@@ -365,6 +368,11 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
               } else {
                 const workbook = await loadGrids(source);
                 hash = workbook.hash;
+                for (const tab of workbook.tableless) {
+                  skipped++;
+                  unreadable = true;
+                  issues.push(`Sheet "${tab}" returned no table.`);
+                }
                 for (const grid of workbook.grids) {
                   // A blank tab publishes nothing, so there is nothing in it to miss.
                   if (!grid.cells.length && !grid.pictures) continue;

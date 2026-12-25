@@ -35,7 +35,7 @@ import { asc, eq } from "drizzle-orm";
 import { POST } from "@/app/api/assistant/route";
 import { getDb } from "@/db";
 import {
-  chatMessages, contacts, courses, entries, entryGroups, exams, faculties, groups, personalEvents,
+  chatMessages, contacts, courses, entries, entryGroups, exams, faculties, googleEventLinks, groups, personalEvents,
   savedContacts, semesters, specializations, userOverrides, users,
 } from "@/db/schema";
 import { courseMatcher } from "@/lib/assistant/course-match";
@@ -43,7 +43,7 @@ import { doneSoFar } from "@/lib/assistant/toolkit";
 import { runTool, type ToolContext } from "@/lib/assistant/tools";
 import { slotTaken } from "@/lib/assistant/selection";
 import { matchPeople, type Person } from "@/lib/people";
-import type { CalEvent } from "@/lib/schedule";
+import { eventsBetween, type CalEvent } from "@/lib/schedule";
 
 const ids = { group: 0, otherGroup: 0, semester: 0, faculty: 0, pc: 0, am: 0 };
 
@@ -164,6 +164,49 @@ describe("a course named by its acronym or in full", () => {
     hide(weekly(course("Astronomie", "AST"), 3, 960, ids.otherGroup));
     expect(run("restore_class", { course: "Astronomie" })).not.toHaveProperty("error");
     expect(overrides()).toEqual([]);
+  });
+});
+
+describe("classes deleted or changed in Google Calendar", () => {
+  const base = {
+    summary: "Class", location: "A115", description: "", reminders: { useDefault: true },
+    timing: { start: { dateTime: "2026-11-23T12:00:00+02:00" }, end: { dateTime: "2026-11-23T14:00:00+02:00" } },
+  };
+  const link = (entryId: number, change: Partial<typeof googleEventLinks.$inferInsert>) => getDb().insert(googleEventLinks)
+    .values({ userId: "u1", uid: `entry-${entryId}`, googleId: `g${entryId}`, base, ...change }).run();
+  const deleted = (entryId: number) => link(entryId, { remote: { id: `g${entryId}`, status: "cancelled" } });
+  const relocated = (entryId: number) => link(entryId, { overrides: { location: "Home" } });
+  const shown = () => eventsBetween(user(), "2026-11-23", "2026-11-29").filter((e) => e.type === "class").map((e) => `${e.abbr} ${e.room}`);
+
+  it("are restored by the course's name, as the calendar's reset button does", () => {
+    deleted(weekly(ids.am, 2, 720));
+    relocated(weekly(ids.pc, 1, 720));
+    expect(shown()).toEqual(["PC Home"]);
+
+    expect(run("restore_class", { course: "AM" })).toEqual({ restored: 1 });
+    expect(shown()).toEqual(["PC Home", "AM A115"]);
+
+    const ctx = context();
+    expect(run("restore_class", { course: "PC" }, ctx)).toEqual({ restored: 1 });
+    expect(ctx.changed).toBe(true);
+    expect(shown()).toEqual(["PC A115", "AM A115"]);
+  });
+
+  it("count among everything to restore, once when the class was also changed in Poli", () => {
+    const am = weekly(ids.am, 2, 720);
+    const pc = weekly(ids.pc, 1, 720);
+    deleted(am);
+    relocated(pc);
+    getDb().insert(userOverrides).values({ userId: "u1", entryId: pc, day: 4 }).run();
+    // A reminder the student chose in Google changes nothing in the timetable.
+    const other = weekly(ids.pc, 3, 720);
+    link(other, { overrides: { reminders: { useDefault: false } } });
+
+    expect(run("restore_class", {})).toMatchObject({ weekly_changes: 2, one_off_moves: 0 });
+    expect(shown()).toEqual(["PC A115", "PC Home"]);
+    expect(run("restore_class", { confirmed: true })).toEqual({ restored: 2 });
+    expect(shown()).toEqual(["PC A115", "AM A115", "PC A115"]);
+    expect(getDb().select().from(googleEventLinks).all().map((l) => l.uid).sort()).toEqual([`entry-${pc}`, `entry-${other}`].sort());
   });
 });
 

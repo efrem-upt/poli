@@ -113,6 +113,13 @@ const LEADS_TO_COURSE = /^(?:la|for|de|pentru)$/;
 const AFTER_EXAM = new RegExp(`\\b(?:${EXAM_WORDS})(?:\\s+(?:meu|mea|mele|mei))?\\s+$`);
 const NOT_A_COURSE = new RegExp(`^(?:${MONTH}|exams?|examen\\w*|tests?|teste(?:le)?|testul|partial(?:e|ul|ele)?|sesiune\\w*|session|lab|labs|laborator\\w*|laboratoare\\w*|seminar\\w*|proiect|proiectul|proiectele|project|lecture|lectures|final\\w*|marire|mariri|reexaminar\\w*|recuper\\w*|moment\\w*|toate|toti|tot|schedule|timetable|orar\\w*|date|dates|data|time|room|hall|sala|ora|orele|zi|ziua|day|week|month|saptaman\\w*|semester|semestr\\w*|summer|winter|vara|iarna|restant\\w*|group|grupa|grupei|semigrup\\w*|year|anul|an|faculty|facultate\\w*|university|universitate\\w*|course|cursul|curs|subject|materia|disciplina|the|my|me|a|o|un|una|unei|unui|any|all|some|each|fiecare|our|your|this|that|next|last|end|start|sfarsit\\w*|inceput\\w*|when|what|which|where|ce|cat|cate|care|meu|mea|mei|mele|nostru|noastra|held|tinut\\w*|on|at|in|pe|is|are|do|does|have|has|of|and|si|it|tomorrow|today|now|maine|azi|astazi|poimaine|acest\\w*|asta|urmato\\w*|viitor\\w*|dat|sustinut|trecut|promovat|invatat|pregatit)$`);
 
+/** Asking how, or whether one can, hide something: "how do I hide PC?", "cum ascund PC?". Not "can you hide PC?". */
+const ASKS_HOW_TO_HIDE = /\b(?:how (?:do|can|could|would|should|might) (?:i|we|you|one)|how (?:i|we) (?:can|could|do|would|should)|how to|what (?:happens )?(?:if|when) (?:i|we)|am i (?:able|allowed) to|(?:can|could|may|should|do) (?:i|we)(?! (?:ask|get) you\b)|(?:a|any|the) way to|is it possible to|where (?:do|can) i|cum|unde|pot|putem|se poate)\b[^.!?,;]*?\b(?:hide|remove|drop|delete|ascund(?:e|em|eti)?|ascunzi|scot|scoti|scoate(?:m|ti)?|sterg(?:e|em|eti)?|stergi|elimin(?:a|i|am|ati)?)\b/;
+/** "poți să ascunzi PC?": the "you" forms of those verbs, which make a request only after such words. */
+const ASKS_YOU_TO_HIDE = /(?<!\bnu (?:mai )?)\b(?:poti|puteti|(?:ai|ati) putea|vrei|vreti|vreau|te rog|va rog)\b(?:[\s,-]+(?:sa|te rog|va rog|mi|imi|il|l|o|le|si|tu))*[\s-]+(?:ascunzi|ascundeti|scoti|scoateti|stergi|stergeti|elimini|eliminati)\b/;
+/** Words for what can be hidden from a timetable, when no course of the student's is named. */
+const HIDEABLE = /\b(?:hide|ascun[dz]\w*|class(?:es)?|course|lecture|lab\w*|laborator\w*|seminar\w*|project|proiect\w*|curs\w*|ora|orele|materi[ae]\w*)\b/;
+
 /** A request for the way somewhere. */
 const WHERE = /\b(?:how do i get|how to get|directions|route|cum ajung|drumul|where(?: is|'s|’s| can i find)|unde(?: e| este| se afla| se tine| gasesc|-i))\b/;
 /** Asked like this, the answer is the next class, or the first one of the day named. */
@@ -150,7 +157,7 @@ function looksEnglish(text: string): boolean {
 
 function isRomanian(text: string): boolean {
   // Only words that cannot be English ("am" and "sala" would misfire on "When am I…").
-  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|poimaine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partialul|partiale)\b/.test(fold(text));
+  return /[ăâîșşțţ]/i.test(text) || /\b(ce|unde|cand|azi|astazi|maine|poimaine|examen|examenul|orar|orarul|liber|libera|grupa|cum|ajung|urmator|urmeaza|saptamana|luni|marti|miercuri|joi|vineri|ascunde|ascund|ascunzi|poti|restaureaza|muta|mut|reprogrameaza|teste|testul|testele|partialul|partiale)\b/.test(fold(text));
 }
 
 function mentionedDate(raw: string, today: string) {
@@ -334,14 +341,24 @@ export function askLocal(message: string, ctx: ToolContext): string {
     if (r.entries?.length) return `${r.entries[0].term}: ${r.entries[0].meaning} ${r.entries[0].details}`;
   }
 
+  // The student's own events are deleted in the calendar. Hiding the course they are named after
+  // would take its classes instead. "Hide the PC events" does mean its classes.
+  const aboutAnEvent = () => /\b(?:event|eveniment|evenimentul)\b/.test(q)
+    || (/\b(?:events|evenimente\w*)\b/.test(q) && !/\b(?:hide|ascun[dz]\w*)\b/.test(q)) || namesOwnEvent(q, ctx.user.id, course);
+
+  // "How do I hide PC?" asks for the way, so nothing is changed. Other things are removed
+  // elsewhere ("cum elimin un contact?").
+  if (ASKS_HOW_TO_HIDE.test(q) && !ASKS_EXAM_OR_SESSION.test(about)) {
+    if (aboutAnEvent()) return basic.deleteEvent;
+    if (course || HIDEABLE.test(q)) return basic.howToHide;
+  }
+
   // Hiding and restoring come before the weekly lab listing, which also answers to "lab".
   // "Did the professor drop the lab?" asks about a change and does not request one.
-  if (/\b(hide|remove|drop|ascunde|scoate|sterge|elimina)\b/.test(q) && !/^(?:did|does|has|is|was|why|de ce)\b/.test(q) && !ASKS_EXAM_OR_SESSION.test(about)
+  if ((/\b(hide|remove|drop|ascunde|scoate|sterge|elimina)\b/.test(q) || ASKS_YOU_TO_HIDE.test(q))
+    && !/^(?:did|does|has|is|was|why|de ce)\b/.test(q) && !ASKS_EXAM_OR_SESSION.test(about)
     && !/\b(?:don['’]?t|do not|never|nu)\s+(?:hide|remove|drop|ascunde|scoate|sterge|elimina)\b/.test(q)) {
-    // The student's own events are deleted in the calendar. Hiding the course they are named after
-    // would take its classes instead. "Hide the PC events" does mean its classes.
-    const anEvent = /\b(?:event|eveniment|evenimentul)\b/.test(q) || (/\b(?:events|evenimente\w*)\b/.test(q) && !/\b(?:hide|ascunde)\b/.test(q));
-    if (anEvent || namesOwnEvent(q, ctx.user.id, course)) return basic.deleteEvent;
+    if (aboutAnEvent()) return basic.deleteEvent;
     // "The lab, not the seminar", "SO except the lab": what follows these is left alone.
     const exception = /\b(?:except|without|fara|mai putin|in afara de|(?:not|nu)(?!\s+(?:hide|remove|drop|ascunde|scoate|sterge|elimina)\b))\b(.*)/.exec(about)?.[1] ?? "";
     const kindsIn = (text: string) => KIND_WORDS.filter(([re]) => re.test(text)).map(([, kind]) => kind);

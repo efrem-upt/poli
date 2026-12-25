@@ -376,6 +376,40 @@ describe("a timetable published again", () => {
     expect(held()).toEqual(["A105", "B201"]);
   });
 
+  it("keeps the classes of a published Google Sheets tab that returns no table, and says so", async () => {
+    const faculty = genericFaculty();
+    const base = "https://docs.google.com/spreadsheets/d/e/orar";
+    page(`${base}/pubhtml`);
+    site.set(`${base}/pubhtml`, `<a href="?gid=1">An 1</a> <a href="?gid=2">An 2</a>`);
+    const tab = (gid: number, body: string) => site.set(`${base}/pubhtml/sheet?headers=false&gid=${gid}`, body);
+    const table = (rows: string[][]) =>
+      `<table>${rows.map((cells) => `<tr>${cells.map((text) => `<td>${text}</td>`).join("")}</tr>`).join("")}</table>`;
+    const timetable = (year: string, course: string, room: string) => table([
+      ["", "", `ANUL ${year} - SEM. I 2026/2027`], ["", "", "CALCULATOARE (C)"], ["", "", "1.1"],
+      ["", "08-09", `${course} (c) A. Pop sala ${room}`], ["", "09-10", ""], ["", "10-11", ""], ["", "11-12", ""],
+    ]);
+    tab(1, timetable("I", "Matematica", "A101"));
+    tab(2, timetable("II", "Fizica", "B201"));
+    expect((await scrape(faculty.id)).status).toBe("success");
+    attending("B201");
+
+    // The second year's tab answers with a notice and no table.
+    tab(1, timetable("I", "Matematica", "A105"));
+    tab(2, "<html><body>Sorry, the file cannot be opened at this time.</body></html>");
+    expect((await scrape(faculty.id)).status).toBe("partial");
+    expect(held()).toEqual(["A105", "B201"]);
+    expect(notes()).toMatchObject([{ note: "B201" }]);
+    const source = getDb().select().from(sources).get()!;
+    expect(source).toMatchObject({ status: "partial", itemCount: 2 });
+    expect(source.message).toContain('Sheet "gid 2" returned no table.');
+    expect(importDiagnostic(source.message, "ro")).toContain("Foaia „gid 2” nu a returnat niciun tabel.");
+
+    // A tab that is merely blank publishes nothing, as before.
+    tab(2, table([["", ""]]));
+    expect((await scrape(faculty.id)).status).toBe("success");
+    expect(held()).toEqual(["A105"]);
+  });
+
   it("beside a document that cannot be imported replaces only what it publishes again", async () => {
     const faculty = genericFaculty();
     page("v1", "labs");

@@ -130,6 +130,9 @@ export async function loadWorkbook(data: Buffer): Promise<Grid[]> {
   return grids;
 }
 
+/** A blank sheet still renders its table; a page without one (a notice, an error) was not read. */
+export const hasTable = (html: string) => cheerio.load(html)("table").length > 0;
+
 /**
  * Loads every `<table>` of an HTML document as a grid, honouring rowspan/colspan.
  * Google's "publish to web" pages wrap each sheet in one table and prefix rows with a

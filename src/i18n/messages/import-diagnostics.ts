@@ -30,6 +30,7 @@ const romanian: [RegExp, string][] = [
   [/No timetable grid recognised in this document|no timetable grid recognised/g, "Nu s-a identificat niciun orar în document"],
   [/Page (\d+) contains an unrecognised timetable/g, "Pagina $1 conține un orar care necesită citire manuală"],
   [/Sheet "([^"]+)" has no recognised activities/g, "Foaia „$1” nu conține activități recunoscute"],
+  [/Sheet "([^"]+)" returned no table/g, "Foaia „$1” nu a returnat niciun tabel"],
   [/Keeping (\d+) previously imported items/g, "Se păstrează $1 înregistrări importate anterior"],
   [/Earlier activities kept for groups that could not be read: (\d+)/g,
     "Activități anterioare păstrate pentru grupele care nu au putut fi citite: $1"],

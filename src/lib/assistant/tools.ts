@@ -7,7 +7,7 @@ import { buildings, courses as coursesTable, entries, exams, faculties, occurren
 import { normalizeEmail, type User } from "../auth";
 import { editedInterval, editorInterval, personalTimes } from "../calendar-timing";
 import { planTrip } from "../directions";
-import { supersedeGoogleMove } from "../google-schedule";
+import { googleChangedClasses, resetGoogleClass, supersedeGoogleMove } from "../google-schedule";
 import { emailCalendar, isEmail } from "../export-email";
 import { holidaysBetween, isPublicHoliday } from "../holidays";
 import {
@@ -868,20 +868,23 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "restore_class",
     description:
-      "Undo the student's personal changes to a named course (hidden or moved classes). Without a course, this undoes every class change. Ask first and pass confirmed: true only after the student agrees to restore everything.",
+      "Undo the student's personal changes to a named course (hidden or moved classes, including ones deleted or changed in Google Calendar). Without a course, this undoes every class change. Ask first and pass confirmed: true only after the student agrees to restore everything.",
     input_schema: { type: "object", properties: { course: { type: "string" }, confirmed: { type: "boolean" } } },
     run(input, ctx) {
       const db = getDb();
       const course = str(input.course);
       const weekly = db.select().from(userOverrides).where(eq(userOverrides.userId, ctx.user.id)).all();
       const once = db.select().from(occurrenceOverrides).where(eq(occurrenceOverrides.userId, ctx.user.id)).all();
+      const semester = currentSemester();
+      // Only classes still in the timetable: Google may remember one an import has since removed.
+      const google = semester ? db.select({ id: entries.id }).from(entries)
+        .where(and(inArray(entries.id, googleChangedClasses(ctx.user.id)), eq(entries.semesterId, semester.id))).all().map((e) => e.id) : [];
       let wanted: Set<number> | null = null;
       if (course) {
-        const semester = currentSemester();
         if (!semester) return { error: "No semester configured." };
         // The changed classes themselves: a hidden one is absent from the effective week, and it
         // may belong to a course followed with another group.
-        const ids = [...new Set([...weekly, ...once].map((o) => o.entryId))];
+        const ids = [...new Set([...weekly, ...once].map((o) => o.entryId).concat(google))];
         const changed = db.select({ entryId: entries.id, title: coursesTable.name, abbr: coursesTable.abbreviation }).from(entries)
           .innerJoin(coursesTable, eq(coursesTable.id, entries.courseId))
           .where(and(inArray(entries.id, ids), eq(entries.semesterId, semester.id))).all();
@@ -891,15 +894,20 @@ const CORE_TOOLS: AssistantTool[] = [
       const pick = <T extends { entryId: number }>(rows: T[]) => (wanted ? rows.filter((o) => wanted.has(o.entryId)) : rows);
       const weeklyHits = pick(weekly);
       const onceHits = pick(once);
-      const restored = weeklyHits.length + onceHits.length;
+      const googleHits = google.filter((id) => !wanted || wanted.has(id));
+      // A class changed both here and in Google is one change.
+      const weeklyCount = new Set([...weeklyHits.map((o) => o.entryId), ...googleHits]).size;
+      const restored = weeklyCount + onceHits.length;
       if (!course && restored && input.confirmed !== true) return {
         needs_confirmation: "Ask whether to undo every hidden or moved class, including one-off moves. Call again with confirmed: true only after a yes.",
-        weekly_changes: weeklyHits.length, one_off_moves: onceHits.length,
+        weekly_changes: weeklyCount, one_off_moves: onceHits.length,
       };
       db.transaction((tx) => {
         if (weeklyHits.length) tx.delete(userOverrides).where(and(eq(userOverrides.userId, ctx.user.id), inArray(userOverrides.id, weeklyHits.map((o) => o.id)))).run();
         if (onceHits.length) tx.delete(occurrenceOverrides).where(and(eq(occurrenceOverrides.userId, ctx.user.id), inArray(occurrenceOverrides.id, onceHits.map((o) => o.id)))).run();
       });
+      // As the calendar's reset button does.
+      for (const id of googleHits) resetGoogleClass(ctx.user.id, id);
       if (restored) ctx.changed = true;
       return { restored };
     },

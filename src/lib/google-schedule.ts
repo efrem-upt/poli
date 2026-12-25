@@ -57,6 +57,14 @@ export function googleHiddenClasses(userId: string) {
     .filter(link => link.remote?.status === "cancelled" && /^entry-\d+$/.test(link.uid)).map(link => Number(link.uid.slice(6)));
 }
 
+/** Classes the student deleted or changed in Google Calendar. A reminder of their own changes nothing in the timetable. */
+export function googleChangedClasses(userId: string) {
+  return getDb().select().from(googleEventLinks).where(eq(googleEventLinks.userId, userId)).all()
+    .filter(link => /^entry-\d+$/.test(link.uid)
+      && (link.remote?.status === "cancelled" || Object.keys(link.overrides ?? {}).some(key => key !== "reminders")))
+    .map(link => Number(link.uid.slice(6)));
+}
+
 /** Make a restored class visible immediately and send its original fields on the next sync. */
 export function resetGoogleClass(userId: string, entryId?: number, onlyHidden = false) {
   const db = getDb();

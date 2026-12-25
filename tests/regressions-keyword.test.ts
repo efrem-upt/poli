@@ -186,6 +186,46 @@ describe("removing an event is not hiding its course (32)", () => {
   });
 });
 
+describe("asking how to hide is not asking to hide", () => {
+  it.each([
+    ["how do I hide PC?", "en"],
+    ["How can I hide the PC lab?", "en"],
+    ["how to remove PC from my timetable", "en"],
+    ["can I drop the PC lecture?", "en"],
+    ["where do I hide a class?", "en"],
+    ["what happens if I hide PC?", "en"],
+    ["am I allowed to drop PC?", "en"],
+    ["can you show me how I can hide PC?", "en"],
+    ["cum ascund PC?", "ro"],
+    ["cum pot ascunde PC?", "ro"],
+    ["cum să șterg laboratorul de PC?", "ro"],
+    ["cum se ascunde o materie?", "ro"],
+    ["pot să ascund PC?", "ro"],
+  ] as const)("%s", (message, locale) => {
+    expect(ask(message).reply).toBe(messages[locale].assistant.basic.howToHide);
+    expect(hidden()).toBe(0);
+  });
+
+  it("says where events are deleted when the question is about one", () => {
+    expect(ask("cum șterg evenimentul Dentist?").reply).toBe(messages.ro.assistant.basic.deleteEvent);
+    expect(ask("how do I remove Study: Programarea calculatoarelor?").reply).toBe(messages.en.assistant.basic.deleteEvent);
+    expect(hidden()).toBe(0);
+  });
+
+  it.each([
+    "hide PC", "can you hide PC?", "could you please hide PC?", "ascunde PC", "poti ascunde PC?", "poti sa ascunzi PC?",
+    "poți să-mi ascunzi PC?", "vreau să ascunzi PC", "ascunde PC, cum ți-am zis",
+  ])("still hides: %s", (message) => {
+    ask(message);
+    expect(hidden()).toBe(2);
+  });
+
+  it.each(["să nu ascunzi PC", "nu vreau să ascunzi PC", "de ce vrei să ascunzi PC?"])("does not hide: %s", (message) => {
+    ask(message);
+    expect(hidden()).toBe(0);
+  });
+});
+
 describe("hiding and restoring one activity (33)", () => {
   it.each([
     ["Hide PC lab", "(lab)"],

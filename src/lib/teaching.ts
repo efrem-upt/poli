@@ -177,13 +177,18 @@ export function classSessions(cls: TeachingClass, from: string, to: string, stud
   });
 }
 
-/** When a student of the class is busy, without saying with what. */
-export function studentBusy(cls: TeachingClass, studentId: string, from: string, to: string) {
-  if (!classRoster(cls).some((s) => s.id === studentId)) throw new TeachingError("students");
-  const student = getDb().select().from(users).where(eq(users.id, studentId)).get()!;
-  return eventsBetween(student, from, to).map((e) => ({ date: e.date, startMin: e.startMin, endMin: e.endMin }))
-    .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
+/** When students of the class are busy, without saying with what. */
+export function classBusy(cls: TeachingClass, studentIds: string[], from: string, to: string) {
+  const roster = new Set(classRoster(cls).map((s) => s.id));
+  if (studentIds.some((id) => !roster.has(id))) throw new TeachingError("students");
+  const rows = studentIds.length ? getDb().select().from(users).where(inArray(users.id, studentIds)).all() : [];
+  return new Map(rows.map((student) => [student.id, eventsBetween(student, from, to)
+    .map((e) => ({ date: e.date, startMin: e.startMin, endMin: e.endMin }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin)]));
 }
+
+export const studentBusy = (cls: TeachingClass, studentId: string, from: string, to: string) =>
+  classBusy(cls, [studentId], from, to).get(studentId) ?? [];
 
 /* ───────────────────────────── Changes ───────────────────────────── */
 

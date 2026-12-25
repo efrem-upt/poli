@@ -503,8 +503,10 @@ function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Seme
   const rows = teaching.changes.size ? loadStudent(user, semester.id) : [];
   const shown = new Set(week.map((e) => e.entryId));
   const choices = new Map(rows.length ? courseChoices(user, semester).map((c) => [c.courseId, c]) : []);
+  // Dated meetings can fall in the exam session, and professors can change those too.
+  const last = semester.examEnd && semester.examEnd > semester.endDate ? semester.examEnd : semester.endDate;
   for (const change of teaching.changes.values()) {
-    if (change.date < semester.startDate || change.date > semester.endDate) continue;
+    if (change.date < semester.startDate || change.date > last) continue;
     const monday = mondayOf(change.date);
     const n = teachingWeek(semester, change.date);
     for (const { entry, course, extraGroupId } of rows) {

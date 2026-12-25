@@ -7,8 +7,8 @@ import { getT } from "@/i18n/server";
 import { requireProfessor, type User } from "@/lib/auth";
 import { isPublicHoliday } from "@/lib/holidays";
 import {
-  addCourseEvent, changeSession, classRoster, classSessions, publishedSessions, requireClass, revokeChange,
-  revokeCourseEvent, studentBusy, TeachingError, type SessionChange, type TeachingClass,
+  addCourseEvent, changeSession, classBusy, classRoster, classSessions, publishedSessions, requireClass, revokeChange,
+  revokeCourseEvent, TeachingError, type SessionChange, type TeachingClass,
 } from "@/lib/teaching";
 import { addDays, daysBetween, weekday } from "@/lib/time";
 import { isDate, REST_OF_TERM, termEnd } from "./dates";
@@ -100,21 +100,20 @@ function clashLine(
   timesFor: (studentId: string) => { slots: Slot[]; own: Slot[] },
   several = false,
 ): string[] {
-  let total = 0;
+  const wanted = studentIds.map((studentId) => ({ studentId, ...timesFor(studentId) })).filter((w) => w.slots.length);
+  const total = wanted.length;
+  if (!total) return [];
+  const dates = wanted.flatMap((w) => w.slots.map((s) => s.date)).sort();
+  const calendars = classBusy(cls, wanted.map((w) => w.studentId), dates[0], dates[dates.length - 1]);
   let busyOnes = 0;
-  for (const studentId of studentIds) {
-    const { slots, own } = timesFor(studentId);
-    if (!slots.length) continue;
-    total++;
-    const dates = slots.map((s) => s.date).sort();
-    const busy = studentBusy(cls, studentId, dates[0], dates[dates.length - 1]);
+  for (const { studentId, slots, own } of wanted) {
+    const busy = [...(calendars.get(studentId) ?? [])];
     for (const mine of own) {
       const at = busy.findIndex((b) => sameSlot(b, mine));
       if (at >= 0) busy.splice(at, 1);
     }
     if (slots.some((slot) => busy.some((b) => overlaps(slot, b)))) busyOnes++;
   }
-  if (!total) return [];
   return [busyOnes ? t.result.clash(busyOnes, total, several) : t.result.noClash];
 }
 

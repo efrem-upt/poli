@@ -39,6 +39,8 @@ export interface TipInput {
   building: string | null;
   /** Minutes the trip takes from the student's position, when known. */
   travelMinutes?: number | null;
+  /** A professor's test is not called an exam. */
+  kind?: "exam" | "test";
 }
 
 /** Where to go, in one short phrase: "room A101 (Mechanical Engineering building)". */
@@ -51,29 +53,31 @@ export function whereTo(room: string | null, building: string | null, locale: Lo
 }
 
 /** The headline Poli says for an exam at this stage. */
-export function examHeadline({ course, daysLeft, minutesUntil, startTime, room, building }: TipInput, locale: Locale = "en"): string {
+export function examHeadline({ course, daysLeft, minutesUntil, startTime, room, building, kind = "exam" }: TipInput, locale: Locale = "en"): string {
   const t = exams[locale].headline;
+  const what = exams[locale].noun[kind];
   const where = whereTo(room, building, locale);
   switch (examStage(daysLeft, minutesUntil)) {
     case "now":
       return t.now(course, where);
     case "today":
-      return t.today(course, startTime, where);
+      return t.today(course, startTime, where, what.name);
     case "tomorrow":
-      return t.tomorrow(course, startTime, where);
+      return t.tomorrow(course, startTime, where, what.name);
     case "soon":
-      return t.soon(course, daysLeft, where);
+      return t.soon(course, daysLeft, where, what.name);
     case "week":
-      return t.week(course, daysLeft);
+      return t.week(course, daysLeft, what.name);
     default:
-      return t.later(course, daysLeft);
+      return t.later(course, daysLeft, what.name);
   }
 }
 
 /** Two or three concrete suggestions that fit how close the exam is. */
 export function examTips(input: TipInput, locale: Locale = "en"): string[] {
   const t = exams[locale].tips;
-  const { daysLeft, minutesUntil, startTime, room, building, travelMinutes } = input;
+  const { daysLeft, minutesUntil, startTime, room, building, travelMinutes, kind = "exam" } = input;
+  const what = exams[locale].noun[kind];
   const where = whereTo(room, building, locale);
   switch (examStage(daysLeft, minutesUntil)) {
     case "now":
@@ -90,9 +94,9 @@ export function examTips(input: TipInput, locale: Locale = "en"): string[] {
     case "soon":
       return [t.pastExam, t.ask, t.blocks];
     case "week":
-      return [t.split, t.summary, t.group];
+      return [t.split(what.the), t.summary, t.group];
     default:
-      return [t.plan, t.steady];
+      return [t.plan(what.the), t.steady];
   }
 }
 

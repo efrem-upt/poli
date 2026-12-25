@@ -49,8 +49,8 @@ function scheduledNotice(event: CalEvent, today: string, now: number, locale: Lo
     directionsHref: destination ? campusJourneyHref({ to: destination, building: event.place?.name, course: event.title, date: event.date, at: startTime }) : undefined,
     mapsUrl: event.place ? `https://www.google.com/maps/search/?api=1&query=${event.place.lat},${event.place.lng}` : undefined,
     // The tips talk about exams, so a professor's test goes without.
-    tip: event.kind === "exam" ? examTips({ course: event.title, room: event.room, building: event.place?.name ?? null,
-      startTime, daysLeft: daysBetween(today, event.date), minutesUntil: Math.ceil((startsAt - now) / 60_000) }, locale)[0] : undefined,
+    tip: exam ? examTips({ course: event.title, room: event.room, building: event.place?.name ?? null,
+      kind: event.kind === "test" ? "test" : "exam", startTime, daysLeft: daysBetween(today, event.date), minutesUntil: Math.ceil((startsAt - now) / 60_000) }, locale)[0] : undefined,
   };
 }
 

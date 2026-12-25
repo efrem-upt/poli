@@ -59,6 +59,7 @@ export function examReminders(user: User, at: Date = new Date(), days = REMINDER
         startTime: formatMinutes(x.startMin),
         room: x.room,
         building: p?.name ?? null,
+        kind: x.kind,
       };
       return {
         id: x.uid,

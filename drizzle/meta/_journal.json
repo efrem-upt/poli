@@ -120,6 +120,13 @@
       "when": 1795311134282,
       "tag": "0016_timetable_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798214995502,
+      "tag": "0017_teaching",
+      "breakpoints": true
     }
   ]
 }

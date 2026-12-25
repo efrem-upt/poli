@@ -104,7 +104,8 @@ export function authenticate(email: string, password: string, client: string) {
 
 /**
  * Creates an account. The very first account, and any address listed in ADMIN_EMAILS,
- * becomes an administrator; everyone else is a student.
+ * becomes an administrator; an address listed in PROFESSOR_EMAILS becomes a professor;
+ * everyone else is a student. Administrators can change roles later.
  */
 export function createUser(
   input: { email: string; name: string; password: string; locale?: "ro" | "en"; emailVerifiedAt?: string },
@@ -113,7 +114,9 @@ export function createUser(
   const email = normalizeEmail(input.email);
   const { name, error } = registrationName(input.name);
   if (error) throw new RangeError("A registration name must contain 2 to 80 characters");
-  const admins = (process.env.ADMIN_EMAILS ?? "").split(",").map(normalizeEmail).filter(Boolean);
+  const listed = (value: string | undefined) => (value ?? "").split(",").map(normalizeEmail).filter(Boolean);
+  const admins = listed(process.env.ADMIN_EMAILS);
+  const professors = listed(process.env.PROFESSOR_EMAILS);
   const [{ n }] = db.select({ n: count() }).from(users).all();
   return db
     .insert(users)
@@ -123,7 +126,7 @@ export function createUser(
       emailVerifiedAt: input.emailVerifiedAt,
       name,
       passwordHash: hashPassword(input.password),
-      role: n === 0 || admins.includes(email) ? "admin" : "student",
+      role: n === 0 || admins.includes(email) ? "admin" : professors.includes(email) ? "professor" : "student",
       feedToken: newFeedToken(),
       locale: input.locale ?? null,
     })
@@ -172,10 +175,22 @@ export async function requireUser(): Promise<User> {
   return user;
 }
 
+/** Where a signed-in account starts: professors have their own area and no timetable to set up. */
+export function homePath(user: Pick<User, "role" | "onboardedAt">): "/" | "/teaching" | "/onboarding" {
+  return user.role === "professor" ? "/teaching" : user.onboardedAt ? "/" : "/onboarding";
+}
+
 /** A signed-in student who has finished choosing faculty, year and group. */
 export async function requireOnboardedUser(): Promise<User> {
   const user = await requireUser();
+  if (user.role === "professor") redirect("/teaching");
   if (!user.onboardedAt) redirect("/onboarding");
+  return user;
+}
+
+export async function requireProfessor(): Promise<User> {
+  const user = await requireUser();
+  if (user.role !== "professor") redirect("/");
   return user;
 }
 

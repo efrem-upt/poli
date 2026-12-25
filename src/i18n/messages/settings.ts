@@ -168,6 +168,8 @@ const en = {
     exam: (course: string) => `Exam: ${course}`,
     room: (room: string) => `Room ${room}`,
     movedFrom: (date: string) => `moved from ${date}`,
+    movedBy: (name: string, date: string) => `moved by ${name} from ${date}`,
+    test: (course: string) => `Test: ${course}`,
     goodLuck: "Good luck! 🍀",
   },
 
@@ -356,6 +358,8 @@ const ro: typeof en = {
     exam: (course: string) => `Examen: ${course}`,
     room: (room: string) => `Sala ${room}`,
     movedFrom: (date: string) => `mutat de pe ${date}`,
+    movedBy: (name: string, date: string) => `mutat de ${name} de pe ${date}`,
+    test: (course: string) => `Test: ${course}`,
     goodLuck: "Baftă! 🍀",
   },
 

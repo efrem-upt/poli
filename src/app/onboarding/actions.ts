@@ -6,7 +6,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { userCourses, users } from "@/db/schema";
 import { getT } from "@/i18n/server";
-import { requireUser } from "@/lib/auth";
+import { requireUser, type User } from "@/lib/auth";
 import { courseChoices, currentSemester } from "@/lib/schedule";
 import { applyStudyProfile, profileError } from "@/lib/study-profile";
 
@@ -21,9 +21,16 @@ function courseReturnPath(value: FormDataEntryValue | null) {
   return path.pathname.startsWith("//") ? "/settings" : path.pathname + path.search + path.hash;
 }
 
+/** Professors have no timetable of their own to set up. */
+async function requireStudentProfile(): Promise<User> {
+  const user = await requireUser();
+  if (user.role === "professor") redirect("/teaching");
+  return user;
+}
+
 /** Saves faculty, specialization, year and group, then moves on to course choices. */
 export async function saveProfileAction(_prev: ProfileState, form: FormData): Promise<ProfileState> {
-  const user = await requireUser();
+  const user = await requireStudentProfile();
   const t = (await getT()).onboarding.profile.errors;
   const db = getDb();
   const facultyId = Number(form.get("facultyId"));
@@ -48,7 +55,7 @@ export async function saveProfileAction(_prev: ProfileState, form: FormData): Pr
 
 /** Saves which courses the student follows and which lab slot they attend. */
 export async function saveCoursesAction(form: FormData) {
-  const user = await requireUser();
+  const user = await requireStudentProfile();
   const db = getDb();
   const semester = currentSemester();
   if (semester) {

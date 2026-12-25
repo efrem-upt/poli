@@ -16,6 +16,7 @@ export default defineRailway(() => {
       // Operators can set these in Railway when enabling the corresponding feature.
       APP_URL: preserve(),
       ADMIN_EMAILS: preserve(),
+      PROFESSOR_EMAILS: preserve(),
       GEMINI_API_KEY: preserve(),
       GEMINI_MODEL: preserve(),
       ANTHROPIC_API_KEY: preserve(),

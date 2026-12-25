@@ -164,7 +164,8 @@ const slug = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,
  */
 export function upcomingExams(user: User, extra: StudyRequest["extraExams"] = [], today = nowLocal().date): PlanExam[] {
   const byCourse = new Map<string, PlanExam>();
-  for (const x of examsForUser(user, today)) {
+  // Plans are made for exams. A professor's test only takes its own time in the calendar.
+  for (const x of examsForUser(user, today).filter((x) => x.kind === "exam")) {
     const id = slug(x.courseName);
     const first = byCourse.get(id);
     if (!first) {

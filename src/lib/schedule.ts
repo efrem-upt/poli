@@ -29,6 +29,7 @@ import { common } from "@/i18n/messages/common";
 import { calendar as calendarMessages } from "@/i18n/messages/calendar";
 import { sponsoredNote } from "@/i18n/messages/sponsored";
 import type { User } from "./auth";
+import { changesBySession, classKey, sessionKey, teachingRows, type ClassChange, type CourseEvent } from "./class-changes";
 import { campusRoomCode, campusRoomSite } from "./campuspath/known-room";
 import { examAudience } from "./exam-audience";
 import { sharedEventsFor } from "./group-events";
@@ -41,7 +42,7 @@ import { addDays, dayName, daysBetween, describeWeeks, formatMinutes, isDatedMee
 export interface CalEvent {
   id: string;
   type: "class" | "exam" | "personal" | "shared" | "sponsored" | "upt";
-  kind: EntryKind | "exam" | "personal" | "shared" | "sponsored" | "upt";
+  kind: EntryKind | "exam" | "test" | "personal" | "shared" | "sponsored" | "upt";
   title: string;
   abbr: string | null;
   date: string;
@@ -62,6 +63,16 @@ export interface CalEvent {
     interval?: { date: string; endDate: string; startMin: number; endMin: number; allDay: boolean } };
   groupEventId?: string;
   sponsoredEventId?: string;
+  /** A test or exam a professor added. */
+  assessmentId?: number;
+  /** An extra class a professor added. */
+  sessionId?: number;
+  /** The professor's change that put this class at this date and time. */
+  changeId?: number;
+  /** The professor who set this date, time or event: the student cannot move it. */
+  setByProfessor?: string;
+  /** Set for this student only, so contacts are told no more than that they are busy. */
+  individual?: boolean;
   sourceUrl?: string;
   campusRoom?: string;
   moved?: boolean;
@@ -217,6 +228,11 @@ export interface WeekEntry {
   note: string | null;
   moved: boolean;
   optionalCourse: boolean;
+  /** The group through which the class is followed. */
+  groupId: number;
+  /** The published weekday and start, before the student's own changes. */
+  officialDay: number;
+  officialStartMin: number;
 }
 
 export interface CourseChoice {
@@ -368,7 +384,7 @@ export function studentWeek(user: Pick<User, "id" | "groupId" | "year">, semeste
     getDb().select().from(userOverrides).where(eq(userOverrides.userId, user.id)).all().map((o) => [o.entryId, o]),
   );
   const out: WeekEntry[] = [];
-  for (const { entry, course } of rows) {
+  for (const { entry, course, extraGroupId } of rows) {
     const choice = choices.get(course.id)!;
     if (!choice.enrolled) continue;
     if (entry.isSlotOption && choice.chosenSlotId !== entry.id) continue;
@@ -392,6 +408,9 @@ export function studentWeek(user: Pick<User, "id" | "groupId" | "year">, semeste
       note: o?.note ?? null,
       moved,
       optionalCourse: choice.isOptional,
+      groupId: extraGroupId ?? user.groupId,
+      officialDay: entry.day,
+      officialStartMin: entry.startMin,
     });
   }
   return out.sort((a, b) => a.day - b.day || a.startMin - b.startMin);
@@ -418,14 +437,136 @@ export function groupWeek(groupId: number, semester: Semester, { includeOptions 
       note: null,
       moved: false,
       optionalCourse: false,
+      groupId,
+      officialDay: entry.day,
+      officialStartMin: entry.startMin,
     }));
+}
+
+/* ───────────────────────────── What professors changed ───────────────────────────── */
+
+/**
+ * The classes a student follows, in any term: what professors' changes, tests and extra
+ * sessions are matched against. A course the student left unticked is not among them.
+ */
+export function followedClasses(user: Pick<User, "id" | "groupId" | "year">) {
+  const followed = new Map<string, { courseId: number; courseKey: string; groupId: number; name: string; abbr: string | null }>();
+  if (!user.groupId) return followed;
+  for (const semester of getDb().select().from(semesters).all().map(withTeachingWeeks)) {
+    const enrolled = new Set(courseChoices(user, semester).filter((c) => c.enrolled).map((c) => c.courseId));
+    for (const { course, extraGroupId } of loadStudent(user, semester.id)) {
+      if (!enrolled.has(course.id)) continue;
+      const groupId = extraGroupId ?? user.groupId;
+      followed.set(classKey(course.key, groupId), { courseId: course.id, courseKey: course.key, groupId, name: course.name, abbr: course.abbreviation });
+    }
+  }
+  return followed;
+}
+
+interface StudentTeaching {
+  followed: ReturnType<typeof followedClasses>;
+  changes: Map<string, ClassChange>;
+  events: CourseEvent[];
+}
+
+/** The professors' rows that reach this student, or null when there are none. */
+function studentTeaching(user: Pick<User, "id" | "groupId" | "year">): StudentTeaching | null {
+  if (!user.groupId) return null;
+  const extra = getDb().select({ groupId: userExtraCourses.groupId }).from(userExtraCourses)
+    .where(eq(userExtraCourses.userId, user.id)).all();
+  const rows = teachingRows([...new Set([user.groupId, ...extra.map((e) => e.groupId)])], user.id);
+  if (!rows.changes.length && !rows.events.length) return null;
+  const followed = followedClasses(user);
+  const mine = (row: { courseKey: string; groupId: number }) => followed.has(classKey(row.courseKey, row.groupId));
+  return { followed, changes: changesBySession(rows.changes.filter(mine)), events: rows.events.filter(mine) };
+}
+
+export interface ChangedSession {
+  change: ClassChange;
+  entry: typeof entries.$inferSelect;
+  course: typeof courses.$inferSelect;
+}
+
+/** How a week is named in `replaced`: by the class entry and the Monday of the week. */
+export const replacedKey = (entryId: number, date: string) => `${entryId}|${mondayOf(date)}`;
+
+/**
+ * What professors changed in one term of the student's timetable. `replaced` names the
+ * weeks in which the published session no longer takes place as published; `moved` are
+ * the sessions that take place instead.
+ */
+function termChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Semester, teaching: StudentTeaching, week: WeekEntry[]) {
+  const replaced = new Set<string>();
+  const moved: ChangedSession[] = [];
+  const rows = teaching.changes.size ? loadStudent(user, semester.id) : [];
+  const shown = new Set(week.map((e) => e.entryId));
+  const choices = new Map(rows.length ? courseChoices(user, semester).map((c) => [c.courseId, c]) : []);
+  for (const change of teaching.changes.values()) {
+    if (change.date < semester.startDate || change.date > semester.endDate) continue;
+    const monday = mondayOf(change.date);
+    const n = teachingWeek(semester, change.date);
+    for (const { entry, course, extraGroupId } of rows) {
+      if (course.key !== change.courseKey || (extraGroupId ?? user.groupId) !== change.groupId) continue;
+      if (entry.kind !== change.kind || entry.startMin !== change.startMin || entry.day !== weekday(change.date)) continue;
+      if (!occursInWeek(entry.weeks, n, monday)) continue;
+      // Only the lab slot the student attends; and a change made for the whole group leaves
+      // a class the student hid as hidden.
+      if (entry.isSlotOption && choices.get(course.id)?.chosenSlotId !== entry.id) continue;
+      if (change.studentId === null && !shown.has(entry.id)) continue;
+      replaced.add(replacedKey(entry.id, change.date));
+      if (!change.cancelled && !moved.some((m) => m.change.id === change.id)) moved.push({ change, entry, course });
+    }
+  }
+  return { replaced, moved };
+}
+
+/**
+ * The student's changed sessions of one term, for exports: the same ones the calendar
+ * draws.
+ */
+export function professorChanges(user: Pick<User, "id" | "groupId" | "year">, semester: Semester) {
+  const teaching = studentTeaching(user);
+  if (!teaching) return { replaced: new Set<string>(), moved: [] as ChangedSession[] };
+  return termChanges(user, semester, teaching, studentWeek(user, semester));
+}
+
+/** Extra classes professors added for the student. */
+export function extraSessions(user: Pick<User, "id" | "groupId" | "year">, from?: string, to?: string) {
+  const teaching = studentTeaching(user);
+  if (!teaching) return [];
+  return teaching.events
+    .filter((e) => e.type === "session" && (!from || e.date >= from) && (!to || e.date <= to))
+    .map((e) => ({ ...e, course: teaching.followed.get(classKey(e.courseKey, e.groupId))! }));
 }
 
 /* ───────────────────────────── Exams ───────────────────────────── */
 
-export function examsForUser(user: Pick<User, "specializationId" | "year">, from?: string, to?: string) {
-  if (!user.specializationId || !user.year) return [];
-  return getDb()
+/** An exam from the faculty's published list, or a test or exam a professor added. */
+export interface UserExam {
+  id: number;
+  /** "exam-<id>" or "assessment-<id>": the two are numbered separately. */
+  uid: string;
+  /** Stable across re-imports; study plans and attendance refer to it. */
+  key: string;
+  kind: "exam" | "test";
+  courseName: string;
+  courseAbbr: string | null;
+  date: string;
+  startMin: number;
+  endMin: number;
+  room: string | null;
+  teacher: string | null;
+  audience: string | null;
+  /** Set on the professor's own tests and exams. */
+  assessment?: { id: number; title: string; note: string | null; individual: boolean };
+}
+
+export function examsForUser(
+  user: Pick<User, "id" | "groupId" | "specializationId" | "year">,
+  from?: string,
+  to?: string,
+): UserExam[] {
+  const published: UserExam[] = !user.specializationId || !user.year ? [] : getDb()
     .select({ exam: exams })
     .from(examSpecializations)
     .innerJoin(exams, eq(exams.id, examSpecializations.examId))
@@ -437,9 +578,20 @@ export function examsForUser(user: Pick<User, "specializationId" | "year">, from
         to ? lte(exams.date, to) : undefined,
       ),
     )
-    .orderBy(asc(exams.date), asc(exams.startMin))
     .all()
-    .map((r) => r.exam);
+    .map(({ exam }) => ({ ...exam, uid: `exam-${exam.id}`, kind: "exam" as const }));
+  const teaching = studentTeaching(user);
+  const added: UserExam[] = (teaching?.events ?? []).flatMap((e) => {
+    if (e.type === "session" || (from && e.date < from) || (to && e.date > to)) return [];
+    const course = teaching!.followed.get(classKey(e.courseKey, e.groupId))!;
+    return [{
+      id: e.id, uid: `assessment-${e.id}`, key: `assessment:${e.id}`, kind: e.type,
+      courseName: course.name, courseAbbr: course.abbr, date: e.date, startMin: e.startMin, endMin: e.endMin,
+      room: e.room, teacher: e.professor, audience: null,
+      assessment: { id: e.id, title: e.title, note: e.note, individual: e.studentId !== null },
+    }];
+  });
+  return [...published, ...added].sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }
 
 /* ───────────────────────────── Calendar events ───────────────────────────── */
@@ -466,12 +618,16 @@ function originalEvents(
   from: string,
   to: string,
   locale: Locale = "en",
+  /** Collects the weeks in which a professor's change replaces the published class. */
+  replaced?: Set<string>,
 ): CalEvent[] {
   const t = common[locale].time;
   const place = placeResolver(user.facultyId);
   const events: CalEvent[] = [];
   const once = occurrenceMoves(user.id);
   const movedHere = [...once.values()].filter((o) => o.newDate >= from && o.newDate <= to && !isPublicHoliday(o.newDate));
+  const teaching = studentTeaching(user);
+  const arrivals = [...(teaching?.changes.values() ?? [])].filter((c) => !c.cancelled && c.newDate >= from && c.newDate <= to);
 
   // Every term the range touches, up to the end of its exam session (dated meetings can fall there).
   const terms = user.groupId ? getDb().select().from(semesters).all().map(withTeachingWeeks) : [];
@@ -479,8 +635,11 @@ function originalEvents(
     const termEnd = semester.examEnd && semester.examEnd > semester.endDate ? semester.examEnd : semester.endDate;
     const first = from > semester.startDate ? from : semester.startDate;
     const last = to < termEnd ? to : termEnd;
-    if (first > last && !movedHere.some((o) => o.date >= semester.startDate && o.date <= termEnd)) continue;
+    const inTerm = ({ date }: { date: string }) => date >= semester.startDate && date <= termEnd;
+    if (first > last && !movedHere.some(inTerm) && !arrivals.some(inTerm)) continue;
     const week = studentWeek(user, semester);
+    const changed = teaching ? termChanges(user, semester, teaching, week) : null;
+    for (const key of changed?.replaced ?? []) replaced?.add(key);
     for (let date = first; date <= last; date = addDays(date, 1)) {
       if (isPublicHoliday(date)) continue;
       // Weekly classes need a teaching week. A dated meeting can also fall in a break or the session.
@@ -490,7 +649,7 @@ function originalEvents(
       for (const e of week) {
         if (e.day !== day || !occursInWeek(e.weeks, n, monday)) continue;
         // Moved for this week only: it appears on its new date instead (below).
-        if (once.has(`${e.entryId}:${date}`)) continue;
+        if (once.has(`${e.entryId}:${date}`) || changed?.replaced.has(replacedKey(e.entryId, date))) continue;
         events.push({
           id: `e:${e.entryId}:${date}`,
           type: "class",
@@ -518,7 +677,8 @@ function originalEvents(
     const byEntry = new Map(week.map((e) => [e.entryId, e]));
     for (const o of movedHere) {
       const e = byEntry.get(o.entryId);
-      if (!e) continue;
+      // What the professor set for a week wins over the student's own move of it.
+      if (!e || changed?.replaced.has(replacedKey(o.entryId, o.date))) continue;
       const room = o.room ?? e.room;
       events.push({
         id: `e:${e.entryId}:${o.date}`,
@@ -542,13 +702,72 @@ function originalEvents(
         attendance: null,
       });
     }
+    for (const { change, entry, course } of changed?.moved ?? []) {
+      if (change.newDate < from || change.newDate > to) continue;
+      const room = change.room ?? entry.room;
+      const professor = change.professor ?? t.aProfessor;
+      events.push({
+        id: `e:${entry.id}:${change.date}`,
+        type: "class",
+        kind: entry.kind,
+        title: course.name,
+        abbr: course.abbreviation,
+        date: change.newDate,
+        startMin: change.newStartMin,
+        endMin: change.newEndMin,
+        room,
+        teacher: entry.teacher,
+        note: [t.movedByProfessor(professor, `${dayName(weekday(change.date), locale, "short")} ${change.date} ${formatMinutes(entry.startMin)}`), change.note]
+          .filter(Boolean).join(" · "),
+        place: place(room),
+        entryId: entry.id,
+        courseId: course.id,
+        originalDate: change.date,
+        changeId: change.id,
+        setByProfessor: professor,
+        individual: change.studentId !== null,
+        seriesKey: `e:${entry.key}`,
+        courseKey: `c:${course.key}`,
+        attendance: null,
+      });
+    }
+  }
+
+  for (const session of teaching?.events ?? []) {
+    if (session.type !== "session" || session.date < from || session.date > to) continue;
+    const course = teaching!.followed.get(classKey(session.courseKey, session.groupId))!;
+    const professor = session.professor ?? t.aProfessor;
+    events.push({
+      id: `s:${session.id}`,
+      type: "class",
+      kind: session.kind,
+      title: course.name,
+      abbr: course.abbr,
+      date: session.date,
+      startMin: session.startMin,
+      endMin: session.endMin,
+      room: session.room,
+      teacher: session.professor,
+      note: [session.title || t.extraSession, t.addedByProfessor(professor), session.note].filter(Boolean).join(" · "),
+      place: place(session.room),
+      courseId: course.courseId,
+      sessionId: session.id,
+      setByProfessor: professor,
+      individual: session.studentId !== null,
+      seriesKey: `s:${session.id}`,
+      courseKey: `c:${session.courseKey}`,
+      attendance: null,
+    });
   }
 
   for (const x of examsForUser(user, from, to)) {
+    const added = x.assessment;
+    const professor = added ? x.teacher ?? t.aProfessor : undefined;
+    const id = added ? `x:assessment:${added.id}` : `x:${x.id}`;
     events.push({
-      id: `x:${x.id}`,
+      id,
       type: "exam",
-      kind: "exam",
+      kind: x.kind,
       title: x.courseName,
       abbr: x.courseAbbr,
       date: x.date,
@@ -556,9 +775,16 @@ function originalEvents(
       endMin: x.endMin,
       room: x.room,
       teacher: x.teacher,
-      note: [examAudience(x.audience, locale), x.endMin === x.startMin ? t.endTimeUnpublished : null].filter(Boolean).join(" · ") || null,
+      note: [
+        added ? added.title : examAudience(x.audience, locale),
+        x.endMin === x.startMin ? t.endTimeUnpublished : null,
+        professor ? t.addedByProfessor(professor) : null,
+        added?.note,
+      ].filter(Boolean).join(" · ") || null,
       place: place(x.room),
-      examId: x.id,
+      ...(added
+        ? { assessmentId: added.id, setByProfessor: professor, individual: added.individual }
+        : { examId: x.id }),
       seriesKey: `x:${x.key}`,
       courseKey: `x:${x.key}`,
       attendance: null,
@@ -629,7 +855,9 @@ export function eventsBetween(
   from: string, to: string, locale: Locale = "en",
 ): CalEvent[] {
   const read = (first: string, last: string) => originalEvents(user, first, last, locale);
-  const events = applyGoogleSchedule(user.id, from, to, read(from, to), read);
+  const replaced = new Set<string>();
+  const events = applyGoogleSchedule(user.id, from, to, originalEvents(user, from, to, locale, replaced), read,
+    (entryId, date) => replaced.has(replacedKey(entryId, date)));
   const byDay = new Map<string, CalEvent[]>();
   for (const e of events) {
     e.title ||= calendarMessages[locale].personal.untitled;
@@ -758,18 +986,31 @@ export function groupBusy(groupId: number, from: string, to: string) {
   const semester = currentSemester();
   if (!semester) return [];
   const week = groupWeek(groupId, semester);
+  // What professors set for the whole group. Arrangements with single students are theirs.
+  const rows = teachingRows([groupId], null);
+  const changes = changesBySession(rows.changes);
   const busy: Array<{ date: string; startMin: number; endMin: number; title: string }> = [];
   for (let date = from; date <= to; date = addDays(date, 1)) {
     if (isPublicHoliday(date)) continue;
     const n = teachingWeek(semester, date);
     const monday = mondayOf(date);
     for (const e of week) {
-      if (e.day === weekday(date) && occursInWeek(e.weeks, n, monday)) {
-        busy.push({ date, startMin: e.startMin, endMin: e.endMin, title: e.title });
-      }
+      if (e.day !== weekday(date) || !occursInWeek(e.weeks, n, monday)) continue;
+      if (changes.has(sessionKey({ courseKey: e.courseKey, groupId, kind: e.kind, date, startMin: e.startMin }))) continue;
+      busy.push({ date, startMin: e.startMin, endMin: e.endMin, title: e.title });
     }
   }
-  return busy;
+  for (const c of changes.values()) {
+    const entry = week.find((e) => e.courseKey === c.courseKey && e.kind === c.kind);
+    if (entry && !c.cancelled && c.newDate >= from && c.newDate <= to) {
+      busy.push({ date: c.newDate, startMin: c.newStartMin, endMin: c.newEndMin, title: entry.title });
+    }
+  }
+  for (const e of rows.events) {
+    const entry = week.find((w) => w.courseKey === e.courseKey);
+    if (entry && e.date >= from && e.date <= to) busy.push({ date: e.date, startMin: e.startMin, endMin: e.endMin, title: entry.title });
+  }
+  return busy.sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
 }
 
 /* ───────────────────────────── Lookups for pickers ───────────────────────────── */

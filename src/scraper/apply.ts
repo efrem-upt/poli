@@ -153,6 +153,10 @@ export class Importer {
         this.db.run(sql`INSERT OR IGNORE INTO entry_groups (entry_id, group_id)
           SELECT entry_id, ${target.id} FROM entry_groups WHERE group_id = ${group.id}`);
         this.db.update(users).set({ groupId: target.id }).where(eq(users.groupId, group.id)).run();
+        // What professors set for the old group follows its students; deleting the group would drop it.
+        this.db.run(sql`UPDATE OR IGNORE teaching_assignments SET group_id = ${target.id} WHERE group_id = ${group.id}`);
+        this.db.run(sql`UPDATE class_changes SET group_id = ${target.id} WHERE group_id = ${group.id}`);
+        this.db.run(sql`UPDATE course_events SET group_id = ${target.id} WHERE group_id = ${group.id}`);
         this.db.delete(groups).where(eq(groups.id, group.id)).run();
       } else {
         this.db.update(groups).set({ specializationId: to }).where(eq(groups.id, group.id)).run();

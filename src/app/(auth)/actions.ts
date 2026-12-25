@@ -7,7 +7,7 @@ import { LOCALE_COOKIE } from "@/i18n/config";
 import type { auth } from "@/i18n/messages/auth";
 import { getLocale } from "@/i18n/server";
 import { completeRegistration, requestRegistrationLink } from "@/lib/account-verification";
-import { authenticate, endSession, hasEmailFormat, loginClientAddress, normalizeEmail, registrationName, startSession } from "@/lib/auth";
+import { authenticate, endSession, hasEmailFormat, homePath, loginClientAddress, normalizeEmail, registrationName, startSession } from "@/lib/auth";
 import { accountEmailBaseUrl } from "@/lib/mail";
 import { requestPasswordReset, resetPassword } from "@/lib/password-reset";
 
@@ -38,7 +38,7 @@ export async function loginAction(_prev: AuthState, form: FormData): Promise<Aut
   // The account remembers its language, so it follows the student to a new device.
   if (user.locale) (await cookies()).set(LOCALE_COOKIE, user.locale, { path: "/", maxAge: 365 * 86_400, sameSite: "lax" });
   const invite = inviteCode(form);
-  redirect(invite ? `/join/${invite}` : user.onboardedAt ? "/" : "/onboarding");
+  redirect(invite && user.role !== "professor" ? `/join/${invite}` : homePath(user));
 }
 
 export async function registerAction(_prev: AuthState, form: FormData): Promise<AuthState> {
@@ -60,7 +60,7 @@ export async function completeRegistrationAction(token: string, _prev: AuthState
   const registration = completeRegistration(token, { name, password, locale: await getLocale() });
   if (!registration) return { name, error: "invalidVerification" };
   await startSession(registration.user.id);
-  redirect(registration.invite ? `/join/${registration.invite}` : "/onboarding");
+  redirect(registration.invite && registration.user.role !== "professor" ? `/join/${registration.invite}` : homePath(registration.user));
 }
 
 export async function logoutAction() {

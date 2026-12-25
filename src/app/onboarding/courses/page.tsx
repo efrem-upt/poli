@@ -12,6 +12,7 @@ export async function generateMetadata() {
 
 export default async function OnboardingCoursesPage() {
   const user = await requireUser();
+  if (user.role === "professor") redirect("/teaching");
   const semester = currentSemester();
   if (!semester || !user.groupId) redirect("/onboarding");
   const [messages, locale] = await Promise.all([getT(), getLocale()]);

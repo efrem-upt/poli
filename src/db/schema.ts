@@ -17,7 +17,7 @@ const createdAt = () =>
     .notNull()
     .default(sql`(datetime('now'))`);
 
-export type Role = "student" | "admin";
+export type Role = "student" | "professor" | "admin";
 export type Degree = "bachelor" | "master";
 export type EntryKind = "course" | "seminar" | "lab" | "project" | "other";
 export type SourceKind = "timetable" | "exams" | "other";
@@ -679,3 +679,68 @@ export const settings = sqliteTable("settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+/* ───────────────────────────── Teaching ───────────────────────────── */
+
+/** A professor's class: one activity (lab, seminar, …) of a course, taught to one group. */
+export const teachingAssignments = sqliteTable("teaching_assignments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  professorId: text("professor_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  /** `courses.key`, which stays the same when the timetables are imported again. */
+  courseKey: text("course_key").notNull(),
+  groupId: integer("group_id").notNull().references(() => groups.id, { onDelete: "cascade" }),
+  kind: text("kind").$type<EntryKind>().notNull(),
+  createdAt: createdAt(),
+}, (t) => [
+  uniqueIndex("teaching_unique").on(t.professorId, t.courseKey, t.groupId, t.kind),
+  index("teaching_group").on(t.groupId),
+]);
+
+/**
+ * One date of a class, moved or cancelled by its professor. The published session is
+ * named by what it is and when it was due, not by `entries.id`, so the change survives
+ * an import that only corrects a room or a teacher.
+ */
+export const classChanges = sqliteTable("class_changes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  professorId: text("professor_id").references(() => users.id, { onDelete: "set null" }),
+  courseKey: text("course_key").notNull(),
+  groupId: integer("group_id").notNull().references(() => groups.id, { onDelete: "cascade" }),
+  kind: text("kind").$type<EntryKind>().notNull(),
+  /** Null when the change is for everyone in the group who takes the class. */
+  studentId: text("student_id").references(() => users.id, { onDelete: "cascade" }),
+  /** The published date and start time of the session being changed. */
+  date: text("date").notNull(),
+  startMin: integer("start_min").notNull(),
+  cancelled: integer("cancelled", { mode: "boolean" }).notNull().default(false),
+  newDate: text("new_date").notNull(),
+  newStartMin: integer("new_start_min").notNull(),
+  newEndMin: integer("new_end_min").notNull(),
+  room: text("room"),
+  note: text("note"),
+  updatedAt: integer("updated_at").notNull(),
+  /** Set when the professor takes the change back; the row stays so students are told. */
+  revokedAt: integer("revoked_at"),
+}, (t) => [index("class_change_group").on(t.groupId, t.courseKey), index("class_change_student").on(t.studentId)]);
+
+export type CourseEventType = "test" | "exam" | "session";
+
+/** A dated test, exam or extra class a professor added, for a group or for one student. */
+export const courseEvents = sqliteTable("course_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  professorId: text("professor_id").references(() => users.id, { onDelete: "set null" }),
+  courseKey: text("course_key").notNull(),
+  groupId: integer("group_id").notNull().references(() => groups.id, { onDelete: "cascade" }),
+  /** The activity of the assignment it was added from (lab, seminar, …). */
+  kind: text("kind").$type<EntryKind>().notNull(),
+  studentId: text("student_id").references(() => users.id, { onDelete: "cascade" }),
+  type: text("type").$type<CourseEventType>().notNull(),
+  title: text("title").notNull(),
+  date: text("date").notNull(),
+  startMin: integer("start_min").notNull(),
+  endMin: integer("end_min").notNull(),
+  room: text("room"),
+  note: text("note"),
+  updatedAt: integer("updated_at").notNull(),
+  revokedAt: integer("revoked_at"),
+}, (t) => [index("course_event_group").on(t.groupId, t.courseKey), index("course_event_student").on(t.studentId)]);

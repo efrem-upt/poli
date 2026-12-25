@@ -33,7 +33,7 @@ export function isScheduled(notice: Notice): notice is ScheduledNotice {
 }
 
 function milestones(notice: ScheduledNotice) {
-  return notice.kind === "exam" ? EXAM_MILESTONES : EVENT_MILESTONES;
+  return notice.kind === "exam" || notice.kind === "test" ? EXAM_MILESTONES : EVENT_MILESTONES;
 }
 
 function milestoneKey(notice: ScheduledNotice, minutes: number) {

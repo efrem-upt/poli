@@ -10,12 +10,16 @@ import { settings } from "@/i18n/messages/settings";
 import { sponsoredNote } from "@/i18n/messages/sponsored";
 import type { User } from "./auth";
 import type { CalendarTime, CalendarTiming } from "./calendar-types";
-import { instant, personalTimes, timingOf } from "./calendar-timing";
+import { calendarSlices, instant, personalTimes, timingOf } from "./calendar-timing";
+import { isProfessorUid } from "./class-changes";
 import { sharedEventsFor } from "./group-events";
 import { isPublicHoliday } from "./holidays";
 import { kindLabel } from "./kinds";
 import { EVENT_NOTICE_MINUTES } from "./notification-timing";
-import { currentSemester, examsForUser, occurrenceMoves, placeResolver, savedSponsoredEvents, studentWeek, type Semester } from "./schedule";
+import {
+  currentSemester, examsForUser, extraSessions, occurrenceMoves, placeResolver, professorChanges, replacedKey,
+  savedSponsoredEvents, studentWeek, type Semester,
+} from "./schedule";
 import { TIME_ZONE, addDays, describeWeeks, formatDate, isDatedMeeting, mondayOf, weekMatches, weekday } from "./time";
 import { isUptSubscriber, matchingUptEvents } from "./upt-events";
 
@@ -28,6 +32,8 @@ export interface ExportItem {
   uid: string;
   calendarTiming?: CalendarTiming;
   excludedStarts?: CalendarTime[];
+  /** Mondays of the weeks in which a professor's change replaces this series. */
+  replacedWeeks?: string[];
   title: string;
   description: string;
   location: string;
@@ -83,13 +89,28 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
   };
   const items: ExportItem[] = [];
 
+  const titled = (name: string, kind: string) => `${name}${LABELLED_KINDS.has(kind) ? ` (${kindLabel(kind, locale)})` : ""}`;
+  const longDate = (date: string) => formatDate(date, { weekday: "short", day: "numeric", month: "long" }, locale);
+
   if (semester && user.groupId) {
     const once = [...occurrenceMoves(user.id).values()];
+    const professor = professorChanges(user, semester);
     for (const e of studentWeek(user, semester)) {
       const r = recurring(semester, e.day, e.weeks);
-      const title = `${e.title}${LABELLED_KINDS.has(e.kind) ? ` (${kindLabel(e.kind, locale)})` : ""}`;
-      const moves = once.filter((o) => o.entryId === e.entryId);
-      if (r && (r.first !== r.until || !moves.some((o) => o.date === r.first))) {
+      const title = titled(e.title, e.kind);
+      // What the professor set for a week wins over the student's own move of it.
+      const moves = once.filter((o) => o.entryId === e.entryId && !professor.replaced.has(replacedKey(o.entryId, o.date)));
+      const replaced: string[] = [];
+      let remaining = 0;
+      const skipped = new Set([...(r?.exdates ?? []), ...moves.map((o) => o.date)]);
+      for (let date = r?.first; r && date && date <= r.until; date = addDays(date, 7)) {
+        if (professor.replaced.has(replacedKey(e.entryId, date))) {
+          skipped.add(date);
+          replaced.push(mondayOf(date));
+        }
+        if (!skipped.has(date)) remaining++;
+      }
+      if (r && remaining) {
         items.push({
           uid: `entry-${e.entryId}`,
           title,
@@ -100,7 +121,8 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
           endMin: e.endMin,
           until: r.first === r.until ? undefined : r.until,
           // Weeks moved to another time are left out of the series and exported on their own.
-          exdates: [...new Set([...r.exdates, ...moves.map((o) => o.date)])].sort(),
+          exdates: [...skipped].sort(),
+          ...(replaced.length ? { replacedWeeks: replaced } : {}),
         });
       }
       for (const o of moves) {
@@ -108,7 +130,7 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
         items.push({
           uid: `entry-${e.entryId}-${o.date}`,
           title,
-          description: [e.teacher, t.movedFrom(formatDate(o.date, { weekday: "short", day: "numeric", month: "long" }, locale))].filter(Boolean).join(" · "),
+          description: [e.teacher, t.movedFrom(longDate(o.date))].filter(Boolean).join(" · "),
           location: where(o.room ?? e.room),
           date: o.newDate,
           startMin: o.startMin,
@@ -116,15 +138,38 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
         });
       }
     }
+    for (const { change, entry, course } of professor.moved) {
+      items.push({
+        uid: `change-${change.id}`,
+        title: titled(course.name, entry.kind),
+        description: [entry.teacher, t.movedBy(change.professor ?? time.aProfessor, longDate(change.date)), change.note].filter(Boolean).join(" · "),
+        location: where(change.room ?? entry.room),
+        date: change.newDate,
+        startMin: change.newStartMin,
+        endMin: change.newEndMin,
+      });
+    }
+  }
+  for (const s of extraSessions(user, semester?.startDate)) {
+    items.push({
+      uid: `session-${s.id}`,
+      title: titled(s.course.name, s.kind),
+      description: [s.title || time.extraSession, time.addedByProfessor(s.professor ?? time.aProfessor), s.note].filter(Boolean).join(" · "),
+      location: where(s.room),
+      date: s.date,
+      startMin: s.startMin,
+      endMin: s.endMin,
+    });
   }
   for (const x of examsForUser(user)) {
     // A distance-learning exam is published once per sitting. In a phone's calendar and in its
     // reminders only the title is seen, so the sitting belongs in it.
     const sitting = examSitting(x.audience) ? examAudience(x.audience, locale) : null;
+    const name = `${x.courseName}${sitting ? ` (${sitting})` : ""}${x.room ? ` · ${x.room}` : ""}`;
     items.push({
-      uid: `exam-${x.id}`,
-      title: t.exam(`${x.courseName}${sitting ? ` (${sitting})` : ""}${x.room ? ` · ${x.room}` : ""}`),
-      description: [x.room ? t.room(x.room) : null, x.teacher, examAudience(x.audience, locale), x.endMin === x.startMin ? time.endTimeUnpublished : null, t.goodLuck]
+      uid: x.uid,
+      title: x.kind === "test" ? t.test(name) : t.exam(name),
+      description: [x.assessment?.title, x.room ? t.room(x.room) : null, x.teacher, examAudience(x.audience, locale), x.endMin === x.startMin ? time.endTimeUnpublished : null, x.assessment?.note, t.goodLuck]
         .filter(Boolean)
         .join(" · "),
       location: where(x.room),
@@ -172,7 +217,8 @@ export function exportItems(user: User, locale: Locale = user.locale ?? "en"): E
   const exceptions = db.select().from(googleExceptions).where(eq(googleExceptions.userId, user.id)).all();
   return items.flatMap((item): ExportItem[] => {
     const link = byUid.get(item.uid);
-    if (!link) return [item];
+    // A student's Google edits never move or remove what a professor set.
+    if (!link || isProfessorUid(item.uid)) return [item];
     if (link.remote?.status === "cancelled") return [];
     const changes = link.overrides;
     const timing = changes?.timing;
@@ -182,6 +228,14 @@ export function exportItems(user: User, locale: Locale = user.locale ?? "en"): E
     };
     const instances = exceptions.filter(ex => ex.parentId === link.googleId);
     const excludedStarts = instances.flatMap(ex => ex.event.originalStartTime ? [ex.event.originalStartTime] : []);
+    // A series the student moved in Google still leaves out the weeks a professor changed.
+    if (timing) {
+      for (const monday of item.replacedWeeks ?? []) {
+        for (const slice of calendarSlices(timing, monday, addDays(monday, 6))) {
+          excludedStarts.push(slice.allDay ? { date: slice.occurrence } : { dateTime: slice.occurrence, timeZone: timing.start.timeZone });
+        }
+      }
+    }
     const moved = instances.flatMap(({ event }): ExportItem[] => {
       if (event.status === "cancelled") return [];
       const timing = timingOf(event);

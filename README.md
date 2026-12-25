@@ -153,6 +153,7 @@ Registration and password resets share an e-mail sender. See `.env.example` for 
 | `GOOGLE_MAPS_EMBED_KEY` | A Maps Embed API key for the map on the Campus page. Without it the keyless Google Maps embed is used. |
 | `TRUSTED_CLIENT_IP_HEADER` | Header your proxy overwrites with the visitor's address, used to limit sign-in attempts per client. On Railway `x-real-ip` is used automatically; without a trusted header all visitors share one counter. |
 | `ADMIN_EMAILS` | Comma-separated addresses that become administrators when they register. |
+| `PROFESSOR_EMAILS` | Comma-separated addresses that become professors when they register. |
 | `DATABASE_PATH` | Where the SQLite file lives (default `data/upt.db`). |
 | `TIMETABLE_PYTHON` | Python executable with pdfplumber installed. Defaults to the project's virtual environment, then to `python3`. |
 

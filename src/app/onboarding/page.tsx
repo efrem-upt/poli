@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { saveProfileAction } from "./actions";
 import { OnboardingFrame } from "@/components/OnboardingFrame";
 import { ProfilePicker } from "@/components/ProfilePicker";
@@ -12,6 +13,7 @@ export async function generateMetadata() {
 
 export default async function OnboardingPage() {
   const user = await requireUser();
+  if (user.role === "professor") redirect("/teaching");
   const t = (await getT()).onboarding.profile;
   const data = pickerData();
   return (

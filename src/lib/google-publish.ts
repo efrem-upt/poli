@@ -6,6 +6,7 @@ import { googleEventLinks, googleExceptions } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import type { User } from "./auth";
 import type { CalendarFields, CalendarTime, CalendarTiming, GoogleEvent } from "./calendar-types";
+import { isProfessorUid } from "./class-changes";
 import { calendarSlices, campusDate, instant, occurrenceKey } from "./calendar-timing";
 import { GoogleError } from "./google-api";
 import { equalField, fieldNames, googleBody, remoteFields } from "./google-event";
@@ -44,7 +45,7 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
   for (const event of inventory) {
     const uid = event.extendedProperties?.private?.uptOrar;
     if (!uid || event.recurringEventId || event.status === "cancelled" || byId.has(event.id) || links.has(uid)) continue;
-    if (!/^(personal-\d+|exam-\d+|entry-\d+(?:-\d{4}-\d{2}-\d{2})?|group-[\w-]+|sponsored-[a-f0-9]{64}|upt:\d+:.+)$/.test(uid)) continue;
+    if (!/^(personal-\d+|exam-\d+|(?:change|session|assessment)-\d+|entry-\d+(?:-\d{4}-\d{2}-\d{2})?|group-[\w-]+|sponsored-[a-f0-9]{64}|upt:\d+:.+)$/.test(uid)) continue;
     const link = db.insert(googleEventLinks).values({ userId: id, uid, googleId: event.id,
       base: local.get(uid) ?? remoteFields(event), origin: "poli" }).returning().get();
     links.set(uid, link);
@@ -74,7 +75,8 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
     }
 
     const raw = local.get(uid);
-    const hiddenInPoli = link.remote?.status === "cancelled" && !uid.startsWith("personal-");
+    // Deleting what a professor set only deletes Google's copy: it is published again.
+    const hiddenInPoli = link.remote?.status === "cancelled" && !uid.startsWith("personal-") && !isProfessorUid(uid);
     if (!raw || hiddenInPoli) {
       if (current && current.status !== "cancelled") await remove(current);
       if (!raw && !uid.startsWith("personal-")) db.transaction(() => forgetLink(id, link));

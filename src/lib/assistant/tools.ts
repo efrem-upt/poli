@@ -299,9 +299,11 @@ const CORE_TOOLS: AssistantTool[] = [
       const course = str(input.course);
       let list = examsForUser(user);
       if (input.everyone === true || (course && !list.some((x) => fold(`${x.courseName} ${x.courseAbbr ?? ""}`).includes(fold(course))))) {
-        list = user.facultyId
+        const published = user.facultyId
           ? getDb().select().from(exams).where(eq(exams.facultyId, user.facultyId)).all()
           : [];
+        // Tests and exams a professor set for this student are not in the faculty's lists.
+        list = [...published.map((x) => ({ ...x, uid: `exam-${x.id}`, kind: "exam" as const })), ...list.filter((x) => x.assessment)];
       }
       if (course) list = list.filter((x) => fold(`${x.courseName} ${x.courseAbbr ?? ""}`).includes(fold(course)));
       const { from, to } = input;

@@ -10,9 +10,11 @@ import { addDays, daysBetween, formatMinutes, nowLocal } from "./time";
 export const REMINDER_DAYS = 30;
 
 export interface ExamReminder {
-  /** Stable per exam; notifications add the stage to it so each stage fires once. */
+  /** "exam-<id>" or "assessment-<id>". Notifications add the stage, so each stage fires once. */
   id: string;
-  examId: number;
+  kind: "exam" | "test";
+  /** What a professor called a test or exam they added. */
+  title: string | null;
   course: string;
   teacher: string | null;
   date: string;
@@ -59,8 +61,9 @@ export function examReminders(user: User, at: Date = new Date(), days = REMINDER
         building: p?.name ?? null,
       };
       return {
-        id: `exam-${x.id}`,
-        examId: x.id,
+        id: x.uid,
+        kind: x.kind,
+        title: x.assessment?.title ?? null,
         course: x.courseName,
         teacher: x.teacher,
         date: x.date,

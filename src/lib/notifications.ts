@@ -37,7 +37,7 @@ function scheduledNotice(event: CalEvent, today: string, now: number, locale: Lo
   const academic = event.type === "class" || exam;
   const location = academic ? (event.room ? t.room(event.room) : t.roomUnknown) : event.room;
   const destination = event.campusRoom ?? (event.place ? event.room : null);
-  const href = exam ? `/exams#exam-${event.examId}`
+  const href = exam ? `/exams#${event.assessmentId ? `assessment-${event.assessmentId}` : `exam-${event.examId}`}`
     : event.groupEventId ? `/contacts/events/${event.groupEventId}`
     : `/?${new URLSearchParams({ date: event.date, event: event.id })}`;
   return {

@@ -3,11 +3,16 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { googleEventLinks, googleExceptions } from "@/db/schema";
 import type { CalendarFields } from "./calendar-types";
+import { isProfessorUid } from "./class-changes";
 import { calendarSlices, campusDate, occurrenceKey, timingOf } from "./calendar-timing";
 import type { CalEvent } from "./schedule";
 import { addDays } from "./time";
 
 function sourceUid(e: CalEvent) {
+  // What a professor set has an identity of its own, apart from the weekly series.
+  if (e.changeId) return "change-" + e.changeId;
+  if (e.sessionId) return "session-" + e.sessionId;
+  if (e.assessmentId) return "assessment-" + e.assessmentId;
   if (e.entryId) return "entry-" + e.entryId + (e.originalDate ? "-" + e.originalDate : "");
   if (e.examId) return "exam-" + e.examId;
   if (e.personalId) return "personal-" + e.personalId;
@@ -61,7 +66,9 @@ export function resetGoogleClass(userId: string, entryId?: number, onlyHidden = 
 
 /** Academic data and RSVPs are shared. Google edits are applied to this student's view only. */
 export function applyGoogleSchedule(userId: string, from: string, to: string, raw: CalEvent[],
-  readOriginal: (from: string, to: string) => CalEvent[]) {
+  readOriginal: (from: string, to: string) => CalEvent[],
+  /** Whether a professor's change replaces the class of this entry in that week. */
+  replaced: (entryId: number, date: string) => boolean = () => false) {
   const db = getDb();
   const links = db.select().from(googleEventLinks).where(eq(googleEventLinks.userId, userId)).all();
   if (!links.length) return raw;
@@ -69,6 +76,8 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
   const byParent = groupBy(exceptions, e => e.parentId);
   const groups = groupBy(raw, sourceUid);
   for (const link of links) {
+    // A student's Google edits never move or remove what a professor set.
+    if (isProfessorUid(link.uid)) continue;
     const edits = link.overrides ?? {};
     const changes = byParent.get(link.googleId) ?? [];
     if (!Object.keys(edits).length && !changes.length && link.remote?.status !== "cancelled") continue;
@@ -82,6 +91,8 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
       const original = template(campusDate(link.base.timing.start));
       if (original) for (const slice of calendarSlices(edits.timing, from, to)) {
         if (excluded.has(slice.occurrence)) continue;
+        // The student's own change to a series does not bring back a week a professor changed.
+        if (original.entryId && replaced(original.entryId, slice.date)) continue;
         result.push(applyText({ ...original, ...slice, originalDate: undefined, moved: true, privateCalendarEdit: true,
           attendanceOccurrence: edits.timing.recurrence?.length ? slice.occurrence : undefined,
           id: original.seriesKey + ":" + slice.occurrence + ":" + slice.date }, edits));
@@ -98,7 +109,7 @@ export function applyGoogleSchedule(userId: string, from: string, to: string, ra
       if (!slices.length) continue;
       const originalDate = campusDate(event.originalStartTime!);
       const original = template(originalDate);
-      if (!original) continue;
+      if (!original || (original.entryId && replaced(original.entryId, originalDate))) continue;
       for (const slice of slices) {
         result.push(applyText({ ...original, ...slice, originalDate: undefined, privateCalendarEdit: true,
           attendanceOccurrence: original.personalEditor?.pattern || edits.timing?.recurrence?.length ? occurrenceKey(event.originalStartTime!) : originalDate,

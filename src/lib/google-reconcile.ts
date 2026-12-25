@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { googleEventLinks, googleExceptions, personalEvents } from "@/db/schema";
 import type { CalendarFields, GoogleEvent } from "./calendar-types";
+import { isProfessorUid } from "./class-changes";
 import { personalTimes } from "./calendar-timing";
 import type { Locale } from "@/i18n/config";
 import type { User } from "./auth";
@@ -79,6 +80,8 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
     if (link?.remote?.etag && event.etag === link.remote.etag && event.status === link.remote.status) continue;
     if (event.status === "cancelled") {
       if (!link) continue;
+      // What a professor set is published again: forgetting the link creates a fresh copy.
+      if (isProfessorUid(link.uid)) { forgetLink(user.id, link); continue; }
       const id = personalId(link.uid);
       if (id !== undefined) db.delete(personalEvents).where(personalKey(user.id, id)).run();
       db.update(googleEventLinks).set({ remote: snapshot(event), pending: null }).where(linkKey(user.id, link.uid)).run();
@@ -136,6 +139,12 @@ export function acceptChanges(user: User, locale: Locale, events: GoogleEvent[],
         continue;
       }
       if (equalField(key, prior, fields)) continue;
+      // A professor's date, time, room and title are written back over a Google edit.
+      if (key !== "reminders" && isProfessorUid(link.uid)) {
+        Object.assign(base, { [key]: fields[key] });
+        delete overrides[key];
+        continue;
+      }
       // If both sides edited the same field since the last sync, accept the Google edit.
       // Distinct local edits keep their old baseline and are uploaded independently.
       if (id !== undefined && key !== "reminders") {

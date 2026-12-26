@@ -7,6 +7,7 @@ import type { Locale } from "@/i18n/config";
 import { assistant } from "@/i18n/messages/assistant";
 import type { User } from "../auth";
 import { isPublicHoliday } from "../holidays";
+import { startingWeek } from "../kept-weeks";
 import { currentSemester, eventsBetween, studentWeek } from "../schedule";
 import { formatDate, weekday } from "../time";
 import { parsePreview, publicPreview, type StoredPreview } from "./choices";
@@ -25,7 +26,9 @@ export function latestMessage(userId: string) {
 }
 
 export function sameSource(a: StoredPreview, b: StoredPreview) {
-  return a.title === b.title && a.weekly === b.weekly && a.roomChange?.from === b.roomChange?.from && a.roomChange?.to === b.roomChange?.to && a.from?.date === b.from?.date
+  // Another weekday can start a weekly move a week later: there the weekday it leaves counts, not the date.
+  const from = (p: StoredPreview) => p.from && (p.following ? weekday(p.from.date) : p.from.date);
+  return a.title === b.title && a.weekly === b.weekly && a.roomChange?.from === b.roomChange?.from && a.roomChange?.to === b.roomChange?.to && from(a) === from(b)
     && a.from?.start === b.from?.start && a.from?.end === b.from?.end;
 }
 
@@ -58,7 +61,8 @@ function changeForRow(user: User, row: CardEvent | undefined, edit: Edit): Chang
     return { tool: "move_personal_event", args: { id: event.personalId } };
   }
   if (event.type === "class" && event.entryId) {
-    if (edit.weekly) return event.recurring ? { tool: "move_class", args: { entry_id: event.entryId } } : undefined;
+    // From the week of the row the student picked on.
+    if (edit.weekly) return event.recurring ? { tool: "move_class", args: { entry_id: event.entryId, from_date: event.date } } : undefined;
     return { tool: "move_class_once", args: { entry_id: event.entryId, date: event.date, original_date: event.originalDate ?? event.date } };
   }
 }
@@ -113,7 +117,9 @@ export function reviewTime(user: User, edit: Edit, locale: Locale, spokenChoice?
     preview.textIsTranscript = true;
 
     const day = formatDate(preview.date, weekly ? { weekday: "long" } : undefined, locale);
-    const when = t.preview.when(day, preview.start, preview.end, weekly);
+    const when = preview.following
+      ? t.preview.whenFollowing(day, preview.start, preview.end, startingWeek(preview.date, locale))
+      : t.preview.when(day, preview.start, preview.end, weekly);
     const selection = spokenChoice ?? t.preview.request(preview.title, when);
     const overlaps = [...preview.events.filter((e) => e.overlaps), ...(preview.otherClashes ?? [])]
       .map((e) => `${e.title} (${e.start}–${e.end})`);

@@ -25,7 +25,7 @@ const en = {
     forgot: "Forgot your password?",
     newHere: "New here?",
     create: "Create an account",
-    resetDone: "Your password was changed. Sign in with the new one.",
+    resetDone: "Your password was changed. Sign in with the new one. A reset also disconnects Google Calendar and clears the saved export e-mail address: if you used them, set them up again in Timetable settings.",
     signedOut: "You are signed out.",
   },
   register: {
@@ -102,7 +102,7 @@ const ro: typeof en = {
     forgot: "Ți-ai uitat parola?",
     newHere: "Ești nou aici?",
     create: "Creează un cont",
-    resetDone: "Parola a fost schimbată. Intră în cont cu cea nouă.",
+    resetDone: "Parola a fost schimbată. Intră în cont cu cea nouă. Resetarea deconectează și Google Calendar și șterge adresa de e-mail salvată pentru export: dacă le foloseai, configurează-le din nou în Setări orar.",
     signedOut: "Te-ai deconectat.",
   },
   register: {

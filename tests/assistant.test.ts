@@ -13,6 +13,7 @@ import { calendarEmail, emailCalendar, publicBaseUrl } from "@/lib/export-email"
 import * as calendarMail from "@/lib/export-email";
 import { exportItems } from "@/lib/export";
 import { eventsBetween, freeSlots, overlaps, suggestSlots } from "@/lib/schedule";
+import { yes } from "./fixtures/confirm";
 
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -190,7 +191,7 @@ describe("assistant tools", () => {
 
   it("does not move a class onto other events without agreement", () => {
     const r = call("move_class", { course: "SO", to_weekday: 2, start: "15:00" });
-    expect(r.preview_shown).toMatchObject({ class: "Sisteme de operare (course)", whole_series: true });
+    expect(r.preview_shown).toMatchObject({ class: "Sisteme de operare (course)", this_week_and_following: true });
     expect(ctx.changed).toBe(false);
     expect(call("move_class", { course: "SO", to_weekday: 2, start: "15:00", confirmed: true }).not_moved).toContain("Sisteme de operare");
     expect(r.overlaps.map((e: Any) => e.title)).toEqual(expect.arrayContaining(["Gym", "Appointment"]));
@@ -218,7 +219,11 @@ describe("assistant tools", () => {
     expect(ambiguous.error).toMatch(/Several/);
     expect(personal()).toHaveLength(3);
     const dentist = ambiguous.candidates.find((c: Any) => c.title === "Dentist");
-    const r = call("remove_personal_event", { id: dentist.personal_event_id });
+    const args = { id: dentist.personal_event_id };
+    expect(call("remove_personal_event", args).needs_confirmation).toContain("Dentist");
+    expect(personal()).toHaveLength(3);
+    yes(ctx);
+    const r = call("remove_personal_event", { ...args, confirmed: true });
     expect(r.removed.map((c: Any) => c.title)).toEqual(["Dentist"]);
     expect(personal().map((p) => p.title).sort()).toEqual(["Appointment", "Gym"]);
   });
@@ -226,11 +231,12 @@ describe("assistant tools", () => {
   it("previews all matching deletions and deletes only those matches after a yes", () => {
     const db = getDb();
     db.insert(personalEvents).values(["Practice 1", "Practice 2"].map((title) => ({ userId: user.id, title, date: "2026-12-01", startMin: 600, endMin: 660 }))).run();
-    const turn = { user, location: null, changed: false };
+    const turn: ToolContext = { user, location: null, changed: false };
     const args = { title: "Practice", all: true };
     expect(runTool("remove_personal_event", args, turn)).toMatchObject({ needs_confirmation: expect.any(String), count: 2 });
     expect(turn.changed).toBe(false);
     expect(personal().filter((p) => p.title.startsWith("Practice"))).toHaveLength(2);
+    yes(turn);
     expect(runTool("remove_personal_event", { ...args, confirmed: true }, turn)).toMatchObject({ removed: [{ title: "Practice 1" }, { title: "Practice 2" }] });
     expect(personal().map((p) => p.title).sort()).toEqual(["Appointment", "Gym"]);
   });
@@ -238,19 +244,27 @@ describe("assistant tools", () => {
   it("requires a yes to invite or share calendars, while declining a request is one step", () => {
     const db = getDb();
     const friend = db.insert(users).values({ id: "contact", email: "friend@example.com", name: "Test\nFriend", passwordHash: "x", feedToken: "friend" }).returning().get();
-    const mine = { user, location: null, changed: false };
-    const theirs = { ...mine, user: friend };
+    const mine: ToolContext = { user, location: null, changed: false };
+    const theirs: ToolContext = { ...mine, user: friend };
     const invitation = { email: friend.email };
     const rows = () => db.select().from(contacts).where(eq(contacts.requestedBy, user.id)).all();
-    expect(runTool("invite_contact", invitation, mine)).toMatchObject({ needs_confirmation: expect.any(String), recipient: friend.email });
+    // The model's `confirmed` alone sends nothing.
+    expect(runTool("invite_contact", { ...invitation, confirmed: true }, mine)).toMatchObject({ needs_confirmation: expect.any(String), recipient: friend.email });
     expect(rows()).toEqual([]);
+    yes(mine);
     expect(runTool("invite_contact", { ...invitation, confirmed: true }, mine)).toMatchObject({ request_sent_to: friend.email });
     const answer = { person: user.email, accept: true };
     expect(runTool("answer_contact_request", answer, theirs)).toMatchObject({ needs_confirmation: expect.any(String) });
     expect(rows()[0].accepted).toBe(false);
     expect(runTool("answer_contact_request", { ...answer, accept: false }, theirs)).toMatchObject({ declined: user.name });
     expect(rows()).toEqual([]);
-    runTool("invite_contact", { ...invitation, confirmed: true }, mine);
+    // A later message of the same student: asking again is a new question.
+    const later: ToolContext = { user, location: null, changed: false };
+    runTool("invite_contact", invitation, later);
+    yes(later);
+    runTool("invite_contact", { ...invitation, confirmed: true }, later);
+    runTool("answer_contact_request", answer, theirs);
+    yes(theirs);
     expect(runTool("answer_contact_request", { ...answer, confirmed: true }, theirs)).toMatchObject({ accepted: user.name });
     expect(rows()[0].accepted).toBe(true);
     expect(runTool("list_contacts", {}, mine)).toMatchObject({ linked_accounts: [{ name: "Test Friend" }] });
@@ -477,6 +491,7 @@ describe("assistant tools", () => {
         const input = { to: "recipient@example.com" };
         expect(await runTool("email_calendar", input, turn)).toMatchObject({ needs_confirmation: expect.any(String), recipient: input.to });
         expect(sent).not.toHaveBeenCalled();
+        yes(turn);
         expect(await runTool("email_calendar", { ...input, confirmed: true }, turn)).toMatchObject({ sent_to: input.to });
         for (const [to, expected] of [[undefined, account.exportEmail], ["Saved@Example.com", account.exportEmail], [" Owner@example.com ", account.email]]) {
           db.update(users).set({ calendarEmailedAt: null }).where(eq(users.id, account.id)).run();

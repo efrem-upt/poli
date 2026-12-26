@@ -469,7 +469,8 @@ export function askLocal(message: string, ctx: ToolContext): string {
     if (r.needs_confirmation) ctx.choices = [
       { label: basic.restore, reply: t("Yes", "Da") }, { label: basic.keep, reply: t("No", "Nu") },
     ];
-    return r.needs_confirmation ? basic.restoreAll : basic.restored(r.restored);
+    // A name that fits several changed courses is asked about too, naming them.
+    return r.needs_confirmation ? (all ? basic.restoreAll : r.needs_confirmation) : basic.restored(r.restored);
   }
 
   // Said so here, or "add gym on Friday" would be answered with Friday's schedule.
@@ -612,10 +613,18 @@ export function askLocal(message: string, ctx: ToolContext): string {
   if (/^(yes|da|no|nu)[.!\s]*$/.test(q.trim())) {
     const previous = getDb().select({ content: chatMessages.content }).from(chatMessages)
       .where(and(eq(chatMessages.userId, ctx.user.id), eq(chatMessages.role, "assistant"))).orderBy(desc(chatMessages.id)).limit(1).get();
-    if (previous?.content === assistant.en.basic.restoreAll || previous?.content === assistant.ro.basic.restoreAll) {
+    const asked = ctx.awaiting?.tool === "restore_class" ? ctx.awaiting.args : undefined;
+    if (asked || previous?.content === assistant.en.basic.restoreAll || previous?.content === assistant.ro.basic.restoreAll) {
       if (/^(no|nu)/.test(q.trim())) return assistant[q.trim().startsWith("nu") ? "ro" : "en"].basic.kept;
-      const r = runTool("restore_class", { confirmed: true }, ctx) as Any;
-      return assistant[q.trim().startsWith("da") ? "ro" : "en"].basic.restored(r.restored);
+      const lang = q.trim().startsWith("da") ? "ro" : "en";
+      const r = runTool("restore_class", { ...asked, confirmed: true }, ctx) as Any;
+      // Asked too long ago, or about other changes than there are now: ask again.
+      if (r.needs_confirmation) {
+        const { basic } = assistant[lang];
+        ctx.choices = [{ label: basic.restore, reply: lang === "ro" ? "Da" : "Yes" }, { label: basic.keep, reply: lang === "ro" ? "Nu" : "No" }];
+        return asked?.course ? r.needs_confirmation : basic.restoreAll;
+      }
+      return assistant[lang].basic.restored(r.restored);
     }
   }
   if (/\b(next|now|urmator|urmatoarea|urmatoare|urmeaza|acum)\b/.test(q) && !dayNamed && !weekRequest) {

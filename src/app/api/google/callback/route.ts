@@ -1,5 +1,8 @@
+import { eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { getDb } from "@/db";
+import { users } from "@/db/schema";
 import { getLocale } from "@/i18n/server";
 import { getUser } from "@/lib/auth";
 import { appUrl, connectGoogle, exchangeCode, GoogleError, syncToGoogle } from "@/lib/google";
@@ -21,7 +24,11 @@ export async function GET(request: Request) {
   if (!code) return back(url.searchParams.get("error") === "access_denied" ? "denied" : "failed");
 
   try {
-    connectGoogle(user.id, await exchangeCode(code, request));
+    const grant = await exchangeCode(code, request);
+    // A password reset while Google was answering signed this browser out: connect nothing.
+    const now = getDb().select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, user.id)).get();
+    if (now?.passwordHash !== user.passwordHash) return back("failed");
+    connectGoogle(user.id, grant);
   } catch (err) {
     console.error("Google Calendar connect failed", err);
     return back("failed");

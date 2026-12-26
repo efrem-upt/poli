@@ -442,7 +442,15 @@ export async function runScrape(options: ScrapeOptions, echo = false): Promise<{
             new Importer(db, faculty.id, semester.id).retire(kind, semester, found.map((s) => s.url), importedSources, complete);
           }
         }
-        if (!options.dryRun) new Importer(db, faculty.id, semester.id).prune();
+        if (!options.dryRun) {
+          const stranded = new Importer(db, faculty.id, semester.id).prune();
+          // A warning only: nothing is retired or marked failed over it.
+          for (const g of options.timetables ? stranded : []) {
+            const group = [g.series, g.name].filter(Boolean).join(" ") || "(whole year)";
+            warn(`${name}: group ${group} (${g.programme}, year ${g.year}) has no classes, while other groups of its year do. ` +
+              `${g.students} student(s) stay on it.`);
+          }
+        }
       }
     }
   } catch (err) {

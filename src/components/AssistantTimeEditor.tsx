@@ -5,20 +5,25 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useLocale, useT } from "@/i18n/client";
 import type { DayPreview } from "@/lib/assistant/choices";
 import type { CardEvent } from "@/lib/assistant/reply-card";
+import { startingWeek } from "@/lib/kept-weeks";
 import { addDays, dayName, formatDate, formatMinutes, weekday } from "@/lib/time";
 
 export type TimeEdit = { date: string; start: string; end: string; weekly?: boolean; occurrence?: string };
 type EditorProps = {
   title: string; initial: { date: string; start: string; end: string }; scope: NonNullable<CardEvent["move"]>["scope"];
   busy: boolean; onCancel: () => void; onReview: (time: TimeEdit) => void; original?: string;
+  /** The preview being edited is a weekly class move. */
+  following?: boolean;
 };
 const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3));
 const field = "mt-1 block min-w-0 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm font-medium text-slate-900";
 
-export function EventTimeEditor({ title, original, initial, scope, busy, onCancel, onReview }: EditorProps) {
+export function EventTimeEditor({ title, original, initial, scope, following, busy, onCancel, onReview }: EditorProps) {
   const t = useT();
   const tr = t.assistant.preview;
   const locale = useLocale();
+  // Only a class offers the choice; its weekly move starts in the week of the row shown.
+  const fromThisWeek = tr.following(startingWeek(initial.date, locale));
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const [date, setDate] = useState(initial.date);
@@ -46,7 +51,7 @@ export function EventTimeEditor({ title, original, initial, scope, busy, onCance
       <div>
         <h4 id={id} ref={heading} tabIndex={-1} className="flex items-center gap-2 text-sm font-semibold text-slate-900"><CalendarClock aria-hidden size={16} className="shrink-0 text-brand-700" />{title}</h4>
         {original && <p className="mt-1 text-xs text-slate-600">{original}</p>}
-        {scope === "series" && <p className="mt-1 text-xs font-medium text-brand-700">{tr.series}</p>}
+        {scope === "series" && <p className="mt-1 text-xs font-medium text-brand-700">{following ? fromThisWeek : tr.series}</p>}
       </div>
       {scope === "choose" && (
         <fieldset disabled={busy}>
@@ -54,7 +59,7 @@ export function EventTimeEditor({ title, original, initial, scope, busy, onCance
           <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
             {[false, true].map((series) => <label key={String(series)} className="relative flex-1">
               <input type="radio" name={id} checked={weekly === series} onChange={() => setWeekly(series)} className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0" />
-              <span className="block rounded-md px-2 py-2.5 text-center font-medium text-slate-600 peer-checked:bg-brand-100 peer-checked:text-brand-800 peer-focus-visible:outline-2">{series ? tr.series : tr.once}</span>
+              <span className="block rounded-md px-2 py-2.5 text-center font-medium text-slate-600 peer-checked:bg-brand-100 peer-checked:text-brand-800 peer-focus-visible:outline-2">{series ? fromThisWeek : tr.once}</span>
             </label>)}
           </div>
         </fieldset>
@@ -88,7 +93,7 @@ export function PreviewActions({ preview, busy, accept, review }: {
   const tr = useT().assistant.preview;
   const locale = useLocale();
   const [editing, setEditing] = useState(false);
-  if (editing) return <EventTimeEditor title={preview.title} initial={preview} scope={preview.weekly ? "series" : "once"} busy={busy}
+  if (editing) return <EventTimeEditor title={preview.title} initial={preview} scope={preview.weekly ? "series" : "once"} following={preview.following} busy={busy}
     original={preview.from && tr.movingFrom(formatDate(preview.from.date, undefined, locale), `${preview.from.start}–${preview.from.end}`)}
     onCancel={() => setEditing(false)} onReview={review} />;
   const clashes = preview.events.some((e) => e.overlaps) || !!preview.otherClashes?.length;

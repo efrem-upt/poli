@@ -14,6 +14,7 @@ import {
   users,
   type SourceKind,
 } from "@/db/schema";
+import { groupsWithoutClasses, type GroupWithoutClasses } from "@/lib/group-classes";
 import { isDatedMeeting } from "@/lib/time";
 import type { Catalog } from "./catalog";
 import { acronym, slugify } from "./text";
@@ -577,14 +578,17 @@ export class Importer {
     });
   }
 
-  /** Removes courses and groups nothing refers to any more. */
-  prune() {
+  /**
+   * Removes courses and groups nothing refers to any more. Returns the groups whose students
+   * are left without classes, for the run to report.
+   */
+  prune(): GroupWithoutClasses[] {
     this.db.run(sql`
       DELETE FROM courses
       WHERE faculty_id = ${this.facultyId} AND semester_id = ${this.semesterId}
         AND id NOT IN (SELECT course_id FROM entries)`);
     const specIds = this.specs.map((s) => s.id);
-    if (!specIds.length) return;
+    if (!specIds.length) return [];
     // When the source withdraws a duplicate label and publishes one group for the
     // cohort, an existing profile still refers to that same cohort.
     const cohorts = sql`
@@ -601,15 +605,13 @@ export class Importer {
       SELECT old.id AS oldId, sole.id AS newId, old.name AS oldName, kept.name AS newName
       FROM groups old JOIN sole USING (specialization_id, year, series) JOIN groups kept ON kept.id = sole.id
       WHERE old.id <> sole.id`);
-    this.db.run(sql`${cohorts}
-      UPDATE users SET group_id = sole.id
-      FROM groups old JOIN sole USING (specialization_id, year, series)
-      WHERE users.group_id = old.id AND old.id <> sole.id`);
     const mine = `${this.facultyId}:${this.semesterId}:%`;
     for (const { oldId, newId, oldName, newName } of replaced) {
-      // The same group under a new label takes its professors' work and its extra courses
-      // along. A named sibling missing from one publication ("1.2" next to "1.1") keeps them.
+      // The same group under a new label takes its students, its professors' work and its
+      // extra courses along. A named sibling missing from one publication ("1.2" next to
+      // "1.1") keeps them: the column may be back in the next one.
       if (!relabelled(oldName, newName)) continue;
+      this.db.update(users).set({ groupId: newId }).where(eq(users.groupId, oldId)).run();
       this.db.run(sql`UPDATE OR IGNORE teaching_assignments SET group_id = ${newId} WHERE group_id = ${oldId} AND course_key LIKE ${mine}`);
       this.db.run(sql`DELETE FROM teaching_assignments WHERE group_id = ${oldId} AND course_key LIKE ${mine}`);
       this.db.run(sql`UPDATE class_changes SET group_id = ${newId} WHERE group_id = ${oldId} AND course_key LIKE ${mine}`);
@@ -639,5 +641,6 @@ export class Importer {
           : inArray(groups.specializationId, specIds),
       )
       .run();
+    return groupsWithoutClasses(this.db, this.semesterId, { facultyId: this.facultyId });
   }
 }

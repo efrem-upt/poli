@@ -1,3 +1,5 @@
+import { plural } from "../config";
+
 /** Texts for Poli's chat panel, the change previews and the assistant's API routes. */
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -135,6 +137,10 @@ const en = {
     invalidTime: "Choose a date and an end time after the start.", sameTime: "This event is already at that time.",
     holiday: "Timetable classes do not run on that public holiday. Choose another day.",
     when: (day: string, start: string, end: string, weekly: boolean) => `${weekly ? "every " : ""}${day}, ${start}–${end}`,
+    // A weekly class move. `week` is the Monday it starts from, null when that is this week.
+    following: (week: string | null) => week ? `The week of ${week} and all following ones` : "This week and all following ones",
+    whenFollowing: (day: string, start: string, end: string, week: string | null) =>
+      `${day}, ${start}–${end}, ${week ? `in the week of ${week}` : "this week"} and all following ones`,
     request: (title: string, when: string) => `Use ${when} for ${title}.`,
     review: (title: string, when: string) => `Proposed time for ${title} is ${when}.`,
     accepted: "✓ Accepted",
@@ -215,6 +221,40 @@ const en = {
     emailed: (to: string) => `Your calendar was sent to ${to} before the answer was cut off.`,
     stopped: (reason: string) => `Sorry, I couldn't answer that (Gemini stopped: ${reason}). Please rephrase it.`,
     tooManySteps: "That needed more steps than I can take at once. Please ask again in smaller parts.",
+  },
+  /** What Poli waits for a yes to. The server writes these, so the student sees exactly what would be done. */
+  confirm: {
+    yes: "Yes",
+    no: "No",
+    how: "Reply yes to confirm.",
+    sharing: {
+      all: "Once you are contacts, they see your classes, exams, rooms and the titles and places of your personal events.",
+      timetable: "Once you are contacts, they see your classes, exams, rooms and busy times.",
+      personal: "Once you are contacts, they see the titles and places of your personal events; classes and exams appear only as busy.",
+      busy: "Once you are contacts, they see only when you are busy or free.",
+    },
+    invite: (email: string) => `Send a contact request to ${email}?`,
+    acceptContact: (name: string, email: string) => `Accept the contact request from ${name} (${email})?`,
+    removeContact: (name: string) => `Remove ${name} from your contacts? You will both stop seeing each other's timetable.`,
+    removeSaved: (name: string) => `Delete the saved person ${name}?`,
+    cancelRequest: (name: string) => `Cancel your contact request to ${name}?`,
+    groupEvent: (title: string, when: string, location: string, people: string, replyBy: string, guestLink: boolean) =>
+      `Create the group event “${title}” on ${when}${location ? `, location ${location}` : ""}?${people ? ` Invited: ${people}.` : ""} Answers are due by ${replyBy}.${guestLink ? " A link for guests is created too." : ""}`,
+    group: (label: string, replaces: boolean) => `Switch your timetable to ${label}?${replaces ? " Your course choices and class changes are deleted." : ""}`,
+    calendarLink: "Replace your private calendar link? Calendars subscribed to the old link stop updating.",
+    googlePublish: "Publish your Poli timetable to Google Calendar?",
+    googleSync: "Sync changes both ways between Poli and your Poli calendar in Google?",
+    googleDisconnect: "Disconnect Google Calendar? The calendar already in Google stays in your account.",
+    restore: (weekly: number, once: number) => `Undo every hidden or moved class? Weekly changes: ${weekly}. One-off moves: ${once}.`,
+    restoreCourses: (courses: string, weekly: number, once: number) => `Undo your changes to ${courses}? Weekly changes: ${weekly}. One-off moves: ${once}.`,
+    planExam: (course: string, blocks: number, dates: string) => `${course}: ${blocks} ${blocks === 1 ? "block" : "blocks"}, ${dates}`,
+    studyPlan: (exams: string, minutes: number, replaced: number) =>
+      `Add these study blocks of ${minutes} minutes to your calendar? ${exams}.${replaced ? ` Study blocks saved now, which are replaced: ${replaced}.` : ""}`,
+    clearPlan: (blocks: number) => `Delete all your study blocks (${blocks}) from your calendar?`,
+    ownEvent: (title: string, when: string) => `“${title}” (${when})`,
+    everyWeek: (day: string) => `every ${day}`,
+    deleteEvents: (list: string, more: number) => `Delete from your calendar: ${list}${more ? ` and ${more} more` : ""}?`,
+    email: (to: string) => `E-mail your calendar, with your timetable and events, to ${to}?`,
   },
   accept: {
     added: (title: string, when: string) => `Done: ${title} is in your calendar, ${when}.`,
@@ -361,6 +401,9 @@ const ro: typeof en = {
     invalidTime: "Alege o dată și o oră de sfârșit după cea de început.", sameTime: "Evenimentul este deja programat la ora aceea.",
     holiday: "Nu se țin ore în acea zi de sărbătoare. Alege altă zi.",
     when: (day: string, start: string, end: string, weekly: boolean) => `${weekly ? "în fiecare " : ""}${day}, ${start}–${end}`,
+    following: (week: string | null) => week ? `Săptămâna din ${week} și toate cele următoare` : "Săptămâna aceasta și toate cele următoare",
+    whenFollowing: (day: string, start: string, end: string, week: string | null) =>
+      `${day}, ${start}–${end}, ${week ? `în săptămâna din ${week}` : "săptămâna aceasta"} și în toate cele următoare`,
     request: (title: string, when: string) => `Aleg ${when} pentru ${title}.`,
     review: (title: string, when: string) => `Îți propun ${when} pentru ${title}.`,
     accepted: "✓ Acceptat",
@@ -440,6 +483,40 @@ const ro: typeof en = {
     emailed: (to: string) => `Calendarul tău a fost trimis la ${to} înainte ca răspunsul să se întrerupă.`,
     stopped: (reason: string) => `Îmi pare rău, nu am putut răspunde (Gemini s-a oprit: ${reason}). Încearcă să reformulezi.`,
     tooManySteps: "A fost nevoie de mai mulți pași decât pot face o dată. Întreabă din nou, pe bucăți mai mici.",
+  },
+  confirm: {
+    yes: "Da",
+    no: "Nu",
+    how: "Răspunde cu „da” ca să confirmi.",
+    sharing: {
+      all: "După ce deveniți contacte, cealaltă persoană îți vede orele, examenele, sălile și titlurile și locurile evenimentelor personale.",
+      timetable: "După ce deveniți contacte, cealaltă persoană îți vede orele, examenele, sălile și intervalele ocupate.",
+      personal: "După ce deveniți contacte, cealaltă persoană vede titlurile și locurile evenimentelor tale personale; orele și examenele apar doar ca intervale ocupate.",
+      busy: "După ce deveniți contacte, cealaltă persoană vede doar când ești ocupat sau liber.",
+    },
+    invite: (email: string) => `Trimit o cerere de contact la ${email}?`,
+    acceptContact: (name: string, email: string) => `Accept cererea de contact de la ${name} (${email})?`,
+    removeContact: (name: string) => `Elimin contactul ${name}? Nu vă veți mai vedea orarul unul altuia.`,
+    removeSaved: (name: string) => `Șterg persoana salvată ${name}?`,
+    cancelRequest: (name: string) => `Anulez cererea ta de contact pentru ${name}?`,
+    groupEvent: (title: string, when: string, location: string, people: string, replyBy: string, guestLink: boolean) =>
+      `Creez evenimentul de grup „${title}”, ${when}${location ? `, locul: ${location}` : ""}?${people ? ` Invitați: ${people}.` : ""} Răspunsurile se așteaptă până la ${replyBy}.${guestLink ? " Se creează și un link pentru invitați." : ""}`,
+    group: (label: string, replaces: boolean) => `Trec orarul pe ${label}?${replaces ? " Alegerile de materii și modificările orelor se șterg." : ""}`,
+    calendarLink: "Înlocuiesc linkul privat al calendarului? Calendarele abonate la linkul vechi nu se mai actualizează.",
+    googlePublish: "Public orarul din Poli în Google Calendar?",
+    googleSync: "Sincronizez modificările în ambele sensuri între Poli și calendarul Poli din Google?",
+    googleDisconnect: "Deconectez Google Calendar? Calendarul deja creat în Google rămâne în contul tău.",
+    restore: (weekly: number, once: number) => `Anulez toate ascunderile și mutările de ore? Modificări săptămânale: ${weekly}. Mutări pentru o singură dată: ${once}.`,
+    restoreCourses: (courses: string, weekly: number, once: number) =>
+      `Anulez modificările tale la ${courses}? Modificări săptămânale: ${weekly}. Mutări pentru o singură dată: ${once}.`,
+    planExam: (course: string, blocks: number, dates: string) => `${course}: ${blocks} ${plural("ro", blocks, { one: "bloc", few: "blocuri", other: "de blocuri" })}, ${dates}`,
+    studyPlan: (exams: string, minutes: number, replaced: number) =>
+      `Adaug în calendar aceste blocuri de învățat de ${minutes} de minute? ${exams}.${replaced ? ` Blocuri de învățat salvate acum, care se înlocuiesc: ${replaced}.` : ""}`,
+    clearPlan: (blocks: number) => `Șterg din calendar toate blocurile de învățat (${blocks})?`,
+    ownEvent: (title: string, when: string) => `„${title}” (${when})`,
+    everyWeek: (day: string) => `în fiecare ${day.toLowerCase()}`,
+    deleteEvents: (list: string, more: number) => `Șterg din calendar: ${list}${more ? ` și încă ${more}` : ""}?`,
+    email: (to: string) => `Trimit pe e-mail la ${to} calendarul tău, cu orarul și evenimentele?`,
   },
   accept: {
     added: (title: string, when: string) => `Gata: ${title} e în calendarul tău, ${when}.`,

@@ -7,12 +7,14 @@ import { checklistIds } from "@/lib/guide-checklist";
 import { getUser } from "@/lib/auth";
 import { getLocale, getT } from "@/i18n/server";
 import type { Messages } from "@/i18n/messages";
+import { assistant } from "@/i18n/messages/assistant";
 import { parseChoices, parseLinks, parsePreview, publicPreview } from "@/lib/assistant/choices";
 import { eventEditorTime, optionIndex } from "@/lib/assistant/selection";
 import { askClaude, ClaudeNoAnswer, claudeConfigured, forgetSession } from "@/lib/assistant/claude";
 import { askGemini, geminiConfigured } from "@/lib/assistant/gemini";
 import { askLocal } from "@/lib/assistant/local";
 import { acceptPreview } from "@/lib/assistant/accept";
+import { isYes, savePending, takePending } from "@/lib/assistant/confirm";
 import { latestMessage, reviewTime } from "@/lib/assistant/preview";
 import type { AssistantChunk } from "@/lib/assistant/prompt";
 import { parseReplyCard } from "@/lib/assistant/reply-card";
@@ -133,6 +135,10 @@ export async function POST(request: Request) {
   if (answering !== null) return Response.json({ error: t.stillAnswering, answering }, { status: 409 });
   const turn = db.insert(chatMessages).values({ userId: user.id, role: "user", content: message }).returning({ id: chatMessages.id }).get();
   beginTurn(user.id, turn.id);
+  // Only this message can answer what the reply above asked to do (see confirm.ts). The yes is read
+  // from the student's own words, or from the button a "the first one" points to.
+  ctx.awaiting = takePending(user.id, last);
+  if (ctx.awaiting && isYes(ctx.pickedReply ?? message, ctx.awaiting.verb)) ctx.approved = ctx.awaiting.effect;
   ctx.confirmPreview = (proposal) => {
     if (last?.role !== "assistant" || !last.preview) return;
     const saved = acceptPreview(user, last.id, locale, message, { userMessageId: turn.id, proposal });
@@ -174,6 +180,7 @@ export async function POST(request: Request) {
           ctx.card = undefined;
           ctx.choices = undefined;
           ctx.preview = undefined;
+          ctx.pending = undefined;
           // Claude: start a fresh session next time; a stale one is the usual cause.
           if (ai === "claude") forgetSession(user);
           console.error(`Assistant: ${ai} request failed`, err);
@@ -191,6 +198,15 @@ export async function POST(request: Request) {
         reply = askLocal(ctx.pickedReply ?? message, ctx);
         if (ctx.card) ctx.card.textIsTranscript = true;
         send({ type: "text", text: reply });
+      }
+      // Whatever the model wrote, the student is shown in the server's words exactly what a yes would
+      // do. The built-in assistant asks its own question with its own buttons.
+      if (ctx.pending && engine !== "basic") {
+        const confirm = assistant[ctx.locale ?? "en"].confirm;
+        const asked = `${ctx.pending.question} ${confirm.how}`;
+        reply += (reply ? "\n\n" : "") + asked;
+        send({ type: "text", text: asked });
+        ctx.choices = [{ label: confirm.yes, reply: confirm.yes }, { label: confirm.no, reply: confirm.no }];
       }
       // Choices and previews only make sense next to the reply that offered them.
       const preview = reply ? ctx.preview : undefined;
@@ -214,6 +230,7 @@ export async function POST(request: Request) {
             .returning({ id: chatMessages.id })
             .get()
         : undefined;
+      if (saved && ctx.pending) savePending(user.id, saved.id, ctx.pending);
       send({
         type: "done",
         engine,

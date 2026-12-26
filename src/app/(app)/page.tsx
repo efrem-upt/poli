@@ -6,9 +6,11 @@ import { NextUp } from "@/components/NextUp";
 import { ProfessorNotices } from "@/components/ProfessorNotices";
 import { WelcomeTour } from "@/components/WelcomeTour";
 import { WeekLabs } from "@/components/WeekLabs";
+import { getDb } from "@/db";
 import { getLocale, getT } from "@/i18n/server";
 import { requireOnboardedUser } from "@/lib/auth";
 import { programmeTimetable } from "@/lib/catalog";
+import { groupsWithoutClasses } from "@/lib/group-classes";
 import { holidaysBetween } from "@/lib/holidays";
 import { courseChoices, currentSemester, describeGroup, eventsBetween, teachingWeek, needsSlot } from "@/lib/schedule";
 import { sponsoredOffers } from "@/lib/sponsored-events";
@@ -46,6 +48,7 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
   const group = describeGroup(user.groupId, locale);
   const choices = semester ? courseChoices(user, semester) : [];
   const pending = choices.filter(needsSlot);
+  const groupMissing = !!semester && !!user.groupId && groupsWithoutClasses(getDb(), semester.id, { groupId: user.groupId }).length > 0;
 
   return (
     <div className="space-y-5">
@@ -66,6 +69,12 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
           </p>
         )}
       </header>
+      {groupMissing && (
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {t.calendar.page.groupWithoutClasses}{" "}
+          <Link href="/settings#profile" className="font-semibold underline">{t.calendar.page.changeGroup}</Link>
+        </p>
+      )}
       {pending.length > 0 ? (
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           {t.calendar.page.pendingSlots(pending.length, pending[0].name)}{" "}

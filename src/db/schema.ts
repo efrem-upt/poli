@@ -406,7 +406,8 @@ export const userOverrides = sqliteTable(
 
 /**
  * A student's change to a single occurrence of a class ("only next Wednesday's lab,
- * on Friday instead"). Every other week keeps the weekly time.
+ * on Friday instead"). Every other week keeps the weekly time. The weeks a weekly move
+ * leaves alone are kept here too, with `kept` set (see src/lib/kept-weeks.ts).
  */
 export const occurrenceOverrides = sqliteTable(
   "occurrence_overrides",
@@ -424,6 +425,8 @@ export const occurrenceOverrides = sqliteTable(
     startMin: integer("start_min").notNull(),
     endMin: integer("end_min").notNull(),
     room: text("room"),
+    /** What a week kept from before a weekly move showed (see src/lib/kept-weeks.ts). */
+    kept: text("kept"),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("occurrence_unique").on(t.userId, t.entryId, t.date)],

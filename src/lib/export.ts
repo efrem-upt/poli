@@ -13,9 +13,10 @@ import type { CalendarTime, CalendarTiming } from "./calendar-types";
 import { calendarSlices, campusDate, hasOccurrence, instant, personalTimes, timingOf } from "./calendar-timing";
 import { isProfessorUid } from "./class-changes";
 import { localFields } from "./google-event";
-import { instanceText } from "./google-schedule";
+import { googleHiddenClasses, instanceText } from "./google-schedule";
 import { sharedEventsFor } from "./group-events";
 import { isPublicHoliday } from "./holidays";
+import { isKeptWeek, keptSlot } from "./kept-weeks";
 import { kindLabel } from "./kinds";
 import { EVENT_NOTICE_MINUTES } from "./notification-timing";
 import {
@@ -99,6 +100,7 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
   if (semester && user.groupId) {
     const once = [...occurrenceMoves(user.id).values()];
     const professor = professorChanges(user, semester);
+    const deleted = new Set(once.length ? googleHiddenClasses(user.id) : []);
     for (const e of studentWeek(user, semester)) {
       const r = recurring(semester, e.day, e.weeks);
       const title = titled(e.title, e.kind);
@@ -134,12 +136,16 @@ export function sourceItems(user: User, locale: Locale = user.locale ?? "en"): E
         });
       }
       for (const o of moves) {
-        if (isPublicHoliday(o.newDate)) continue;
+        // A week kept from before a weekly move is that week's class, not a one-week move.
+        const kept = isKeptWeek(o);
+        if (!o.newDate || (!kept && isPublicHoliday(o.newDate)) || (kept && deleted.has(e.entryId))) continue;
         items.push({
           uid: `entry-${e.entryId}-${o.date}`,
           title,
-          description: [e.teacher, t.movedFrom(longDate(o.date))].filter(Boolean).join(" · "),
-          location: where(o.room ?? e.room),
+          description: (kept
+            ? [e.teacher, describeWeeks(e.weeks, locale), o.endMin === o.startMin ? time.endTimeUnpublished : null, e.note]
+            : [e.teacher, t.movedFrom(longDate(o.date))]).filter(Boolean).join(" · "),
+          location: where(o.room ?? (keptSlot(o) ? e.officialRoom : e.room)),
           date: o.newDate,
           startMin: o.startMin,
           endMin: o.endMin,

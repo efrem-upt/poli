@@ -153,7 +153,8 @@ export async function* askGemini(
 
     const calls = parts.flatMap((p) => (p.functionCall?.name ? [p.functionCall] : []));
     if (!calls.length) {
-      if (!answered) {
+      // A held action is shown by the server with its own question: nothing is missing then.
+      if (!answered && !ctx.pending) {
         ctx.card = undefined;
         const reason = response.promptFeedback?.blockReason ?? candidate?.finishReason ?? "no answer";
         yield { type: "text", text: gaveUp(t.stopped(String(reason).toLowerCase())) };

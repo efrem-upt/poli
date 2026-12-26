@@ -87,7 +87,8 @@ describe("URL subscriptions", () => {
     expect(before).toMatch(/^RRULE:FREQ=WEEKLY;.*BYDAY=MO\r$/m);
     expect(sequence(before)).toBeGreaterThan(0);
     try {
-      expect((await change({ action: "move", entryId: entry.id, day: 4, startMin: 600, endMin: 720 })).ok).toBe(true);
+      // From the first week on, so that no earlier week is left to publish as it was.
+      expect((await change({ action: "move", entryId: entry.id, day: 4, startMin: 600, endMin: 720, from: "2026-09-28" })).ok).toBe(true);
       const moved = await subscribedEvents();
       const series = moved.get(uid)!;
       expect(series).toContain("DTSTART;TZID=Europe/Bucharest:20261001T100000");

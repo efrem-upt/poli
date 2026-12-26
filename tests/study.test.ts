@@ -17,6 +17,7 @@ import { availabilityAt, listPeople, matchPeople } from "@/lib/people";
 import { courseChoices, currentSemester, eventsBetween, groupBusy, needsSlot } from "@/lib/schedule";
 import { semesterOverview } from "@/lib/semester-overview";
 import { buildStudyPlan, clearStudyPlan, proposeStudyPlan, saveStudyPlan, studyBlocks, type PlanExam } from "@/lib/study-plan";
+import { yes } from "./fixtures/confirm";
 
 type Any = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -403,6 +404,7 @@ describe("labs, make-up sessions, people and the study plan for a student", () =
     expect(ctx.changed).toBe(false);
     expect(studyBlocks(ana.id)).toHaveLength(0);
 
+    yes(ctx);
     const saved = call("plan_exam_study", { confirmed: true });
     expect(saved.saved_blocks).toBe(12);
     expect(ctx.changed).toBe(true);
@@ -416,7 +418,10 @@ describe("labs, make-up sessions, people and the study plan for a student", () =
     expect(again.sessions).toHaveLength(4);
     expect(saveStudyPlan(ana.id, again.sessions, "en")).toBe(4);
     expect(studyBlocks(ana.id).map((b) => b.title)).toContain("Final review: Fizică");
-    expect(call("clear_study_plan").removed_blocks).toBe(4);
+    expect(call("clear_study_plan").needs_confirmation).toBeDefined();
+    expect(studyBlocks(ana.id)).toHaveLength(4);
+    yes(ctx);
+    expect(call("clear_study_plan", { confirmed: true }).removed_blocks).toBe(4);
     expect(clearStudyPlan(ana.id)).toBe(0);
   });
 
@@ -648,6 +653,7 @@ describe("labs, make-up sessions, people and the study plan for a student", () =
     const draft = call("create_group_event", { title: "Învățat la AM", date: "2026-11-27", start: "16:00", people: ["Mihai", "Radu"] });
     expect(draft.not_created_yet).toMatchObject({ inviting: ["Mihai Ionescu"], cannot_invite_directly: ["Radu"], guest_link: true, busy_then: [] });
     expect(call("list_group_events").events).toEqual([]);
+    yes(ctx);
     const created = call("create_group_event", { title: "Învățat la AM", date: "2026-11-27", start: "16:00", people: ["Mihai", "Radu"], confirmed: true });
     expect(created.page).toMatch(/^\/contacts\/events\//);
     expect(ctx.links?.at(-1)).toMatchObject({ label: "Învățat la AM" });
@@ -722,17 +728,19 @@ describe("labs, make-up sessions, people and the study plan for a student", () =
     const run = (name: string, args: Any) => runTool(name, args, his) as Any;
     expect(run("move_class", { course: "FIZ", kind: "lab", to_weekday: 2, confirmed: true }).moved).toBeDefined();
     const missed = (date: string) => run("find_makeup_lab", { course: "FIZ", missed_on: date });
+    // The move applies from this week on: two weeks before, the lab is still on its Wednesday.
     expect(missed("2026-11-17")).toMatchObject({
-      scheduled_on_missed_date: false, previous_on: "2026-11-10", next_on: "2026-11-24",
+      scheduled_on_missed_date: false, previous_on: "2026-11-11", next_on: "2026-11-24",
     });
     expect(missed("2026-11-17").other_groups).toBeUndefined();
     expect(missed("2026-11-24").scheduled_on_missed_date).toBe(true);
     expect(run("move_class_once", { course: "FIZ", date: "2026-11-24", to_date: "2026-11-25", confirmed: true }).moved).toBeDefined();
-    expect(missed("2026-11-24")).toMatchObject({ scheduled_on_missed_date: false, previous_on: "2026-11-10", next_on: "2026-11-25" });
+    expect(missed("2026-11-24")).toMatchObject({ scheduled_on_missed_date: false, previous_on: "2026-11-11", next_on: "2026-11-25" });
     expect(missed("2026-11-25").scheduled_on_missed_date).toBe(true);
     expect(missed("2026-11-31").error).toMatch(/real calendar date/);
     expect(run("restore_class", {}).needs_confirmation).toBeDefined();
     expect(missed("2026-11-25").scheduled_on_missed_date).toBe(true);
+    yes(his);
     expect(run("restore_class", { confirmed: true }).restored).toBe(2);
   });
 
@@ -744,8 +752,11 @@ describe("labs, make-up sessions, people and the study plan for a student", () =
     expect(blocks.join(" ")).not.toMatch(/Saturday|Sunday/);
     expect(blocks.every((s: string) => s.includes("08:00–10:00"))).toBe(true);
     expect(studyBlocks(ana.id)).toHaveLength(0);
+    yes(ctx);
     expect(call("plan_exam_study", { ...args, confirmed: true }).saved_blocks).toBe(blocks.length);
     expect(studyBlocks(ana.id).every((s) => s.startMin === 480)).toBe(true);
-    expect(call("clear_study_plan").removed_blocks).toBe(blocks.length);
+    call("clear_study_plan");
+    yes(ctx);
+    expect(call("clear_study_plan", { confirmed: true }).removed_blocks).toBe(blocks.length);
   });
 });

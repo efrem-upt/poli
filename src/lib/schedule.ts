@@ -36,6 +36,7 @@ import { campusRoomCode, campusRoomSite } from "./campuspath/known-room";
 import { examAudience } from "./exam-audience";
 import { sharedEventsFor } from "./group-events";
 import { isPublicHoliday } from "./holidays";
+import { isKeptWeek, keptSlot } from "./kept-weeks";
 import { meetingsOf } from "./meetings";
 import { calendarSlices, editorInterval } from "./calendar-timing";
 import { applyGoogleSchedule, googleHiddenClasses, resetGoogleClass } from "./google-schedule";
@@ -81,6 +82,10 @@ export interface CalEvent {
   moved?: boolean;
   /** For a class moved for one week only: the date it would normally be on. */
   originalDate?: string;
+  /** A week from before a weekly move, still shown as it was: not a one-week move. */
+  kept?: true;
+  /** For a week moved once or kept: the date it is filed under. It stays through an edit in Google. */
+  rowDate?: string;
   /** The entry repeats and can be rescheduled as a series. */
   recurring?: boolean;
   /**
@@ -247,9 +252,11 @@ export interface WeekEntry {
   optionalCourse: boolean;
   /** The group through which the class is followed. */
   groupId: number;
-  /** The published weekday and start, before the student's own changes. */
+  /** The published weekday, times and room, before the student's own changes. */
   officialDay: number;
   officialStartMin: number;
+  officialEndMin: number;
+  officialRoom: string | null;
 }
 
 export interface CourseChoice {
@@ -428,6 +435,8 @@ export function studentWeek(user: Pick<User, "id" | "groupId" | "year">, semeste
       groupId: extraGroupId ?? user.groupId,
       officialDay: entry.day,
       officialStartMin: entry.startMin,
+      officialEndMin: entry.endMin,
+      officialRoom: entry.room,
     });
   }
   return out.sort((a, b) => a.day - b.day || a.startMin - b.startMin);
@@ -457,6 +466,8 @@ export function groupWeek(groupId: number, semester: Semester, { includeOptions 
       groupId,
       officialDay: entry.day,
       officialStartMin: entry.startMin,
+      officialEndMin: entry.endMin,
+      officialRoom: entry.room,
     }));
 }
 
@@ -737,11 +748,14 @@ function originalEvents(
   const once = [...occurrenceMoves(user.id).values()];
   // By week, so that a one-week move still counts after the weekly class is moved to another day.
   const movedOnce = new Set(once.map((o) => replacedKey(o.entryId, o.date)));
-  const movedHere = once.filter((o) => o.newDate >= from && o.newDate <= to && !isPublicHoliday(o.newDate));
+  // A kept week holds what was on screen, even a session a series moved in Google put on a holiday.
+  const movedHere = once.filter((o) => o.newDate >= from && o.newDate <= to && (!isPublicHoliday(o.newDate) || isKeptWeek(o)));
   // The date a moved class would have been on, as its note says it.
   const day = (date: string) => formatDate(date, { weekday: "short", day: "numeric", month: "short" }, locale);
   const teaching = studentTeaching(user);
   const arrivals = [...(teaching?.changes.values() ?? [])].filter((c) => !c.cancelled && c.newDate >= from && c.newDate <= to);
+  // A class deleted in Google takes the weeks kept from before a weekly move with it.
+  const deleted = new Set(movedHere.length ? googleHiddenClasses(user.id) : []);
 
   // Every term the range touches, up to the end of its exam session (dated meetings can fall there).
   const terms = user.groupId ? getDb().select().from(semesters).all().map(withTeachingWeeks) : [];
@@ -794,7 +808,14 @@ function originalEvents(
       const e = byEntry.get(o.entryId);
       // What the professor set for a week wins over the student's own move of it.
       if (!e || changed?.replaced.has(replacedKey(o.entryId, o.date))) continue;
-      const room = o.room ?? e.room;
+      // A week kept from before a weekly move reads as a class of the timetable, not as a one-week move.
+      const held = keptSlot(o);
+      const kept = isKeptWeek(o);
+      if (kept && deleted.has(o.entryId)) continue;
+      // There no room means the published one, not the one the weekly class has now.
+      const room = o.room ?? (held ? e.officialRoom : e.room);
+      const changedFromPublished = !(o.newDate === o.date && weekday(o.date) === e.officialDay
+        && o.startMin === e.officialStartMin && o.endMin === e.officialEndMin && room === e.officialRoom);
       events.push({
         id: `e:${e.entryId}:${o.date}`,
         type: "class",
@@ -806,12 +827,17 @@ function originalEvents(
         endMin: o.endMin,
         room,
         teacher: e.teacher,
-        note: t.movedOnce(`${day(o.date)} ${formatMinutes(e.startMin)}`),
+        note: kept
+          ? [describeWeeks(e.weeks, locale), o.endMin === o.startMin ? t.endTimeUnpublished : null,
+            changedFromPublished ? t.movedByYou : null, e.note].filter(Boolean).join(" · ") || null
+          : t.movedOnce(`${day(o.date)} ${formatMinutes(held?.startMin ?? e.startMin)}`),
         place: place(room),
         entryId: e.entryId,
         courseId: e.courseId,
-        moved: true,
+        moved: kept ? changedFromPublished : true,
+        ...(kept ? { kept: true as const, recurring: semester.isCurrent && !isDatedMeeting(e.weeks) } : {}),
         originalDate: o.date,
+        rowDate: o.date,
         seriesKey: `e:${e.entryKey}`,
         courseKey: `c:${e.courseKey}`,
         attendance: null,

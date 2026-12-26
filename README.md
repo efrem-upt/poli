@@ -176,8 +176,12 @@ Existing accounts continue using their current credentials.
 **Passwords and sign-in.** "Forgot your password?" e-mails a link that works once, for
 an hour. Only a hash of the link's token is stored. The form answers the same way, and
 as quickly, for known and unknown addresses (the mail is sent after the response). A
-successful reset signs the account out everywhere and replaces the private calendar
-link. Sign-in allows five wrong passwords per address and thirty per client in fifteen
+successful reset signs the account out everywhere, replaces the private calendar
+link, disconnects Google Calendar and clears the saved export e-mail address, since
+whoever knew the old password may have set those up; a student who used them sets them
+up again. Events already in Google or in sent files stay there.
+
+Sign-in allows five wrong passwords per address and thirty per client in fifteen
 minutes; the counters live in the server process, so they reset when it restarts.
 
 **The calendar link.** The `.ics` subscription link is a secret: anyone who has it can
@@ -210,11 +214,15 @@ and the tools, which answer from the local database. Without a key, a keyword as
 | `tools-people.ts` | Contacts of both kinds, who is free in a time slot, contact requests, group events and invitations |
 | `tools-app.ts` | Campus walkthroughs, course and lab-slot choices, the student's group, the interface language, opening a page, the calendar link |
 
-A few rules keep it safe. Nothing that reaches other people or replaces data happens on
-the first call: creating a group event, removing a linked contact, changing the group
-and saving a study plan all return a summary first and act only with `confirmed: true`,
-after the student said yes. Adding or moving an event produces a day preview, and the
-Accept button (`/api/assistant/accept`) applies the stored change directly, so what is
+A few rules keep it safe. Some actions wait until the student's next message is a yes:
+sending or accepting a contact request, removing a contact or a saved person, creating a
+group event, changing the group, replacing the calendar link, syncing or disconnecting
+Google Calendar, restoring every class change (or more than one course's at once), saving
+or removing a study plan, deleting personal events and e-mailing the calendar to a new
+address. The server enforces this, not the model: it records what was asked, shows it
+under the reply with Yes and No buttons, reads the yes from the student's own message and
+allows it once (`src/lib/assistant/confirm.ts`). Adding or moving an event produces a day
+preview, and the Accept button (`/api/assistant/accept`) applies the stored change directly, so what is
 saved is exactly what was shown. Poli can name a linked contact’s classes and exams
 when they share activity details. With availability-only sharing, Poli sees busy time.
 
@@ -253,6 +261,8 @@ and TCM reduced-attendance programmes. These events show the published start tim
 - **Optional courses.** Published elective sections and courses marked optional by an
   administrator start unticked. In Timetable settings, students in any year can hide a course or a session
   from their personal timetable, choose lab times and add a course they attend with another group.
+  Hiding a course or a session removes classes only: published exams stay in the calendar,
+  reminders and exports.
 - **Where rooms are.** Faculty buildings come from upt.ro with coordinates. Room codes
   are mapped to buildings by patterns seeded in `src/db/seed.ts`, taken from AC's room
   legend. Three of those (ASPC, SPM, Hidrotehnică) were placed from their street address

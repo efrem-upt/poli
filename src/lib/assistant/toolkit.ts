@@ -14,6 +14,7 @@ import { meetingsOf } from "../meetings";
 import { courseChoices, currentSemester, type CalEvent, type WeekEntry } from "../schedule";
 import { DAY_NAMES, addDays, capitalize, formatDate, formatMinutes, nowLocal, weekday } from "../time";
 import type { AssistantChoice, AssistantLink, StoredPreview } from "./choices";
+import type { PendingConfirmation } from "./confirm";
 import { exactCourseMatcher, type CourseName } from "./course-match";
 import type { ReplyCard } from "./reply-card";
 
@@ -35,6 +36,16 @@ export interface ToolContext {
   pickedReply?: string;
   /** A provider can confirm only the saved preview preceding this user turn. */
   confirmPreview?: (proposal: StoredPreview) => string | undefined;
+  /** What the reply before this message asked the student to confirm (see `confirm.ts`). */
+  awaiting?: PendingConfirmation;
+  /** The effect the student's own message said yes to. Set from the request only, and good for one run. */
+  approved?: string;
+  /** The effect already run on that yes. */
+  ran?: string;
+  /** An action held back in this turn: the reply shows it and the student's next message can approve it. */
+  pending?: PendingConfirmation;
+  /** Courses whose class changes were undone by name in this turn (see restore_class). */
+  restoredCourses?: string[];
   acceptedId?: number;
   savedReply?: string;
   /** Where email_calendar sent the calendar in this turn. */
@@ -106,7 +117,7 @@ export function modelText(value: string, limit = 254): string {
 
 const textLimits: Record<string, number> = {
   name: 80, title: 120, location: 120, room: 120, assessment_title: 120, set_by_professor: 80,
-  note: 1024, hint: 1024, details: 1024, why: 1024,
+  note: 1024, hint: 1024, details: 1024, why: 1024, needs_confirmation: 1024, no_longer_waiting: 1024,
   link: 8192, maps_url: 8192, subscription_link: 8192,
 };
 

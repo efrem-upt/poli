@@ -17,7 +17,7 @@ const en = {
   },
   review: {
     title: "Your courses, seminars and labs",
-    hint: "Untick what you don’t attend, such as a course you already passed or a seminar you’re exempt from. It leaves your calendar, Google Calendar and reminders, and you can tick it again at any time.",
+    hint: "Untick what you don’t attend, such as a course you already passed or a seminar you’re exempt from. Those classes leave your calendar, Google Calendar and reminders, and you can tick them again at any time. Published exams stay, with their reminders.",
     confirmed: (date: string) => `Confirmed on ${date}`,
     notConfirmed: "Not confirmed yet",
     attend: (course: string) => `I attend ${course}`,
@@ -87,7 +87,7 @@ const ro: typeof en = {
   },
   review: {
     title: "Cursurile, seminarele și laboratoarele tale",
-    hint: "Debifează ce nu faci, de exemplu o materie deja promovată sau un seminar de care ești scutit. Dispare din calendar, din Google Calendar și din notificări, iar o poți bifa din nou oricând.",
+    hint: "Debifează ce nu faci, de exemplu o materie deja promovată sau un seminar de care ești scutit. Orele respective dispar din calendar, din Google Calendar și din notificări și le poți bifa din nou oricând. Examenele publicate rămân, cu tot cu notificările lor.",
     confirmed: (date: string) => `Confirmat pe ${date}`,
     notConfirmed: "Neconfirmat încă",
     attend: (course: string) => `Urmez ${course}`,

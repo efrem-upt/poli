@@ -7,6 +7,7 @@ import { passwordResets, sessions, users } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import { auth } from "@/i18n/messages/auth";
 import { clearLoginFailures, hashPassword, newFeedToken, normalizeEmail, type User } from "./auth";
+import { disconnectGoogle } from "./google";
 import { mailConfigured, sendMail } from "./mail";
 
 /**
@@ -98,7 +99,9 @@ export function resetTarget(token: string): Pick<User, "id" | "email" | "name"> 
 /**
  * Sets a new password with a valid token. The token is spent, every other reset link of
  * the account stops working, and the account is signed out everywhere, so whoever knew
- * the old password is locked out.
+ * the old password is locked out. What keeps sending the calendar somewhere without a
+ * session goes too: the private link is replaced, Google Calendar is disconnected and the
+ * saved export address is cleared.
  */
 export function resetPassword(token: string, password: string): boolean {
   const db = getDb();
@@ -108,7 +111,11 @@ export function resetPassword(token: string, password: string): boolean {
     const now = new Date().toISOString();
     const claimed = tx.update(passwordResets).set({ usedAt: now }).where(and(eq(passwordResets.id, sha256(token)), isNull(passwordResets.usedAt))).run();
     if (claimed.changes === 0) return null;
-    tx.update(users).set({ passwordHash: hashPassword(password), feedToken: newFeedToken() }).where(eq(users.id, target.id)).run();
+    // With the time of the last send cleared, an e-mail still being sent cannot save its address again.
+    tx.update(users).set({ passwordHash: hashPassword(password), feedToken: newFeedToken(), exportEmail: null, calendarEmailedAt: null })
+      .where(eq(users.id, target.id)).run();
+    // Also stops a synchronization that is running right now from applying what it downloads.
+    disconnectGoogle(target.id);
     // Retain spent links until expiry so that a reset does not replenish the mail quota.
     tx.update(passwordResets).set({ usedAt: now }).where(and(eq(passwordResets.userId, target.id), isNull(passwordResets.usedAt))).run();
     tx.delete(sessions).where(eq(sessions.userId, target.id)).run();

@@ -6,6 +6,7 @@ import type { Locale } from "@/i18n/config";
 import { assistant } from "@/i18n/messages/assistant";
 import type { User } from "../auth";
 import { queueGoogleSync } from "../google-worker";
+import { startingWeek } from "../kept-weeks";
 import { dayName, formatDate, weekday } from "../time";
 import { parsePreview, type StoredPreview } from "./choices";
 import { latestMessage, sameSource } from "./preview";
@@ -23,13 +24,19 @@ function whenRo(preview: StoredPreview): string {
   return `${formatDate(preview.date, { weekday: "long", day: "numeric", month: "long" }, "ro")}, ${span}`;
 }
 
+/** A weekly class move: the new slot, and the week it starts in. */
+function whenFollowing(preview: StoredPreview, locale: Locale): string {
+  const day = dayName(weekday(preview.date), locale);
+  return assistant[locale].preview.whenFollowing(locale === "ro" ? day.toLowerCase() : day, preview.start, preview.end, startingWeek(preview.date, locale));
+}
+
 /** The confirmation written into the chat once a change is saved. */
 function confirmation(preview: StoredPreview, result: Any, locale: Locale): string {
   const t = assistant[locale].accept;
   const main =
     preview.action === "add"
       ? t.added(String(result.added), locale === "ro" ? whenRo(preview) : String(result.when))
-      : t.moved(String(result.moved), locale === "ro" ? whenRo(preview) : String(result.to));
+      : t.moved(String(result.moved), preview.following ? whenFollowing(preview, locale) : locale === "ro" ? whenRo(preview) : String(result.to));
   const overlaps = Array.isArray(result.overlaps) ? (result.overlaps as Any[]).map((e) => `${e.title} (${e.start}–${e.end})`) : [];
   const weeks = weeksNote(result, locale);
   return (overlaps.length ? main + t.overlaps(overlaps.join(", ")) : main) + (weeks ? ` ${weeks}` : "");

@@ -27,6 +27,8 @@ const en = {
         ? `${course} runs in several lab slots and you have not picked one yet, so it is missing from the calendar.`
         : `${n} of your courses run in several lab slots and you have not picked one yet, so they are missing from the calendar.`,
     chooseSlots: "Choose your slots",
+    groupWithoutClasses: "Your group has no classes in this semester’s timetable, although other groups in your year do. If your group has changed, choose the new one.",
+    changeGroup: "Change group",
   },
   nextUp: {
     now: "Now",
@@ -86,7 +88,8 @@ const en = {
     hide: "Hide from my timetable",
     undoWeek: "Undo this week's move",
     undoChange: "Undo my change",
-    moveHint: "Move this class every week — for example if you attend it with another group. Only your own timetable changes.",
+    moveHint: "Move this class this week and all following ones, for example if you attend it with another group. Earlier weeks stay as they were. Only your own timetable changes.",
+    markedStays: "You marked attendance for this session, so it stays on its day. The move shows from your unmarked sessions.",
     weekday: "Weekday",
     from: "From",
     to: "To",
@@ -174,6 +177,8 @@ const ro: typeof en = {
         ? `${course} are mai multe intervale de laborator și încă nu ți-ai ales unul, așa că lipsește din calendar.`
         : `${n} dintre materiile tale au mai multe intervale de laborator și încă nu ți-ai ales câte unul, așa că lipsesc din calendar.`,
     chooseSlots: "Alege-ți intervalele",
+    groupWithoutClasses: "Grupa ta nu are ore în orarul din acest semestru, deși alte grupe din anul tău au. Dacă ți s-a schimbat grupa, alege-o pe cea nouă.",
+    changeGroup: "Schimbă grupa",
   },
   nextUp: {
     now: "Acum",
@@ -234,7 +239,8 @@ const ro: typeof en = {
     hide: "Ascunde din orarul meu",
     undoWeek: "Anulează mutarea de săptămâna asta",
     undoChange: "Anulează modificarea mea",
-    moveHint: "Mută ora asta în fiecare săptămână — de exemplu, dacă o faci cu altă grupă. Se schimbă doar orarul tău.",
+    moveHint: "Mută ora în săptămâna aceasta și în toate cele următoare, de exemplu dacă o faci cu altă grupă. Săptămânile dinainte rămân cum erau. Se schimbă doar orarul tău.",
+    markedStays: "Ai marcat prezența la această oră, așa că rămâne în ziua ei. Mutarea se vede de la orele nemarcate.",
     weekday: "Ziua",
     from: "De la",
     to: "Până la",

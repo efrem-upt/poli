@@ -44,6 +44,7 @@ import { runTool, type ToolContext } from "@/lib/assistant/tools";
 import { slotTaken } from "@/lib/assistant/selection";
 import { matchPeople, type Person } from "@/lib/people";
 import { eventsBetween, type CalEvent } from "@/lib/schedule";
+import { yes } from "./fixtures/confirm";
 
 const ids = { group: 0, otherGroup: 0, semester: 0, faculty: 0, pc: 0, am: 0 };
 
@@ -261,9 +262,11 @@ describe("classes deleted or changed in Google Calendar", () => {
     const other = weekly(ids.pc, 3, 720);
     link(other, { overrides: { reminders: { useDefault: false } } });
 
-    expect(run("restore_class", {})).toMatchObject({ weekly_changes: 2, one_off_moves: 0 });
+    const turn = context();
+    expect(run("restore_class", {}, turn)).toMatchObject({ weekly_changes: 2, one_off_moves: 0 });
     expect(shown()).toEqual(["PC A115", "PC Home"]);
-    expect(run("restore_class", { confirmed: true })).toEqual({ restored: 2 });
+    yes(turn);
+    expect(run("restore_class", { confirmed: true }, turn)).toEqual({ restored: 2 });
     expect(shown()).toEqual(["PC A115", "AM A115", "PC A115"]);
     expect(getDb().select().from(googleEventLinks).all().map((l) => l.uid).sort()).toEqual([`entry-${pc}`, `entry-${other}`].sort());
   });
@@ -328,7 +331,10 @@ describe("contacts", () => {
   it("removes nobody whose name only contains the one asked for", () => {
     run("save_contact", { name: "Mariana Ionescu", group: "TI 3.2" });
     run("save_contact", { name: "Ana", group: "TI 3.2" });
-    run("remove_contact", { person: "Ana" });
+    const turn = context();
+    expect(run("remove_contact", { person: "Ana" }, turn)).toHaveProperty("needs_confirmation");
+    yes(turn);
+    run("remove_contact", { person: "Ana" }, turn);
     expect(saved()).toEqual(["Mariana Ionescu"]);
     expect(run("remove_contact", { person: "ana" })).toHaveProperty("error");
     expect(run("remove_contact", { person: "Mariana Ionescu Popa" })).toHaveProperty("error");

@@ -116,8 +116,9 @@ export function EventDialog({ event, onHidden, onClose }: { event: CalEvent; onH
           <button className="btn-secondary" disabled={busy} onClick={() => setMoving(true)}>{t.move}</button>
           <button className="btn-secondary" disabled={busy} onClick={() => send({ action: "hide", entryId: event.entryId })}>{t.hide}</button>
           {event.moved && (
-            <button className="btn-ghost" disabled={busy} onClick={() => send({ action: "reset", entryId: event.entryId, date: event.originalDate })}>
-              {event.originalDate ? t.undoWeek : t.undoChange}
+            // A week kept from before a weekly move is not a one-week move: undoing is of the whole change.
+            <button className="btn-ghost" disabled={busy} onClick={() => send({ action: "reset", entryId: event.entryId, date: event.kept ? undefined : event.originalDate })}>
+              {event.originalDate && !event.kept ? t.undoWeek : t.undoChange}
             </button>
           )}
         </div>
@@ -128,10 +129,11 @@ export function EventDialog({ event, onHidden, onClose }: { event: CalEvent; onH
           className="mt-4 space-y-3 border-t border-slate-100 pt-4"
           onSubmit={(e) => {
             e.preventDefault();
-            void send({ action: "move", entryId: event.entryId, day, startMin: fromClock(start), endMin: fromClock(end), room });
+            void send({ action: "move", entryId: event.entryId, day, startMin: fromClock(start), endMin: fromClock(end), room, from: event.date });
           }}
         >
           <p className="text-sm text-slate-600">{t.moveHint}</p>
+          {event.attendance && day !== weekday(event.date) && <p role="status" className="text-sm text-amber-800">{t.markedStays}</p>}
           <div className="grid grid-cols-2 gap-3">
             <label className="col-span-2 text-sm">
               <span className="label">{t.weekday}</span>

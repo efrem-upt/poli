@@ -2,7 +2,9 @@ import type { GoogleEvent } from "../../src/lib/calendar-types";
 
 /** A stateful Calendar API test double with paged change lists, ETags, tombstones and insert IDs. */
 export class GoogleCalendarFixture {
-  readonly calendarId = "poli-test-calendar";
+  /** Give a second account its own ID: it cannot see the calendar of the first. */
+  constructor(readonly calendarId = "poli-test-calendar") {}
+
   events = new Map<string, GoogleEvent & { revision: number }>();
   writes: string[] = [];
   version = 0;

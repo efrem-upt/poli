@@ -2,8 +2,9 @@
 
 import type { ReactNode } from "react";
 import { CalendarClock, Check, ChevronDown, Volume2 } from "lucide-react";
-import { useT } from "@/i18n/client";
+import { useLocale, useT } from "@/i18n/client";
 import type { DayPreview } from "@/lib/assistant/choices";
+import { startingWeek } from "@/lib/kept-weeks";
 import { kindStyle } from "@/lib/kinds";
 
 const PX_PER_MIN = 0.6;
@@ -23,6 +24,7 @@ function dayLabel(date: string, locale: string, opts: Intl.DateTimeFormatOptions
 export function DayPreviewCard({ preview, locale, actions, onRead }: { preview: DayPreview; locale: string; actions?: ReactNode; onRead?: () => void }) {
   const t = useT();
   const tr = t.assistant.preview;
+  const appLocale = useLocale();
   const start = toMin(preview.start);
   const end = toMin(preview.end);
   const ghost = preview.from && preview.from.date === preview.date ? { start: toMin(preview.from.start), end: toMin(preview.from.end) } : null;
@@ -63,7 +65,7 @@ export function DayPreviewCard({ preview, locale, actions, onRead }: { preview: 
         <dt className="text-xs text-slate-500">{preview.from ? tr.proposed : tr.date}</dt>
         <dd className="font-semibold text-slate-900">{dayLabel(preview.date, locale, { weekday: "short", day: "numeric", month: "short" })} · {preview.start}–{preview.end}</dd>
         {preview.roomChange && <><dt className="text-xs text-slate-500">{tr.room}</dt><dd>{preview.roomChange.from && <>{preview.roomChange.from} → </>}{preview.roomChange.to}</dd></>}
-        {preview.action === "move" || preview.weekly ? <><dt className="text-xs text-slate-500">{tr.appliesTo}</dt><dd className="text-xs text-slate-700">{preview.weekly ? tr.series : tr.once}</dd></> : null}
+        {preview.action === "move" || preview.weekly ? <><dt className="text-xs text-slate-500">{tr.appliesTo}</dt><dd className="text-xs text-slate-700">{preview.following ? tr.following(startingWeek(preview.date, appLocale)) : preview.weekly ? tr.series : tr.once}</dd></> : null}
       </dl>
       <details className="group border-t border-slate-100">
         <summary className="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-xs font-medium text-brand-700"><ChevronDown aria-hidden size={13} className="group-open:rotate-180" />{tr.timelineDetails}</summary>

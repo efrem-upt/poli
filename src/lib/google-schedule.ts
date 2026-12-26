@@ -65,14 +65,18 @@ export function googleChangedClasses(userId: string) {
     .map(link => Number(link.uid.slice(6)));
 }
 
-/** Make a restored class visible immediately and send its original fields on the next sync. */
-export function resetGoogleClass(userId: string, entryId?: number, onlyHidden = false) {
+/**
+ * Make a restored class visible immediately and send its original fields on the next sync.
+ * With `week`, the same for the single week filed under that date, and only for it.
+ */
+export function resetGoogleClass(userId: string, entryId?: number, onlyHidden = false, week?: string) {
   const db = getDb();
   const links = db.select().from(googleEventLinks).where(eq(googleEventLinks.userId, userId)).all();
   let changed = false;
   db.transaction(tx => {
     for (const link of links) {
-      if (!/^entry-\d+$/.test(link.uid) || (entryId !== undefined && link.uid !== "entry-" + entryId)) continue;
+      if (week ? link.uid !== "entry-" + entryId + "-" + week
+        : !/^entry-\d+$/.test(link.uid) || (entryId !== undefined && link.uid !== "entry-" + entryId)) continue;
       const where = and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.uid, link.uid));
       if (link.remote?.status === "cancelled") {
         tx.delete(googleExceptions).where(and(eq(googleExceptions.userId, userId), eq(googleExceptions.parentId, link.googleId))).run();

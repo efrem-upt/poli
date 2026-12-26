@@ -48,7 +48,7 @@ const en = {
     {
       id: "choices",
       title: "Pick your lab slots and electives",
-      body: "If a lab has several slots, choose the one you attend. Only the electives you select appear on your timetable.",
+      body: "If a lab has several slots, choose the one you attend. Only the electives you select have classes on your timetable. Published exams stay either way.",
       href: "/timetable-settings#courses",
       action: "Choose courses",
     },
@@ -164,7 +164,7 @@ const ro: typeof en = {
     {
       id: "choices",
       title: "Alege-ți intervalele de laborator și opționalele",
-      body: "Dacă laboratorul are mai multe intervale, alege-l pe cel la care mergi. În orar apar doar opționalele selectate.",
+      body: "Dacă laboratorul are mai multe intervale, alege-l pe cel la care mergi. În orar apar doar orele opționalelor selectate. Examenele publicate rămân oricum.",
       href: "/timetable-settings#courses",
       action: "Alege disciplinele",
     },

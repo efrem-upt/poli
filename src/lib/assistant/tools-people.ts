@@ -1,5 +1,7 @@
 import "server-only";
+import { assistant } from "@/i18n/messages/assistant";
 import { contacts } from "@/i18n/messages/contacts";
+import { normalizeEmail } from "../auth";
 import { InvitationError, answerContact, cancelContactRequest, contactList, lookupContact, inviteContact, removeContact } from "../contacts";
 import { isEmail } from "../export-email";
 import { memberEvent, myGroupEvents, respondToEvent } from "../group-events";
@@ -8,8 +10,9 @@ import { createGroupEvent, groupAvailability } from "../group-planning";
 import { availabilityAt, listPeople, matchPeople, namesPerson, ownBusyAt, personBusy, personGroup, type Person } from "../people";
 import { removeSavedContact } from "../saved-contacts";
 import { describeGroup, findGroups, ownCohort } from "../schedule";
-import { DAY_NAMES, addDays, formatMinutes, nowLocal, weekday } from "../time";
-import { addLink, dated, fold, isDate, num, parseClock, span, str, strList, type AssistantTool, type ToolContext } from "./toolkit";
+import { DAY_NAMES, addDays, formatDate, formatMinutes, nowLocal, weekday } from "../time";
+import { needsYes } from "./confirm";
+import { addLink, dated, fold, isDate, modelText, num, parseClock, span, str, strList, type AssistantTool, type ToolContext } from "./toolkit";
 
 /** Tools about other people: contacts, who is free when, and group events. */
 
@@ -53,15 +56,12 @@ const describePerson = (p: Person) => ({
   availability_from: p.kind === "account" ? "their own calendar (linked account)" : "their group's published timetable",
 });
 
-const sharingNotice = ({ user }: ToolContext) => {
-  if (user.shareActivityDetails && user.sharePrivateDetails) {
-    return "The other person will see the student's classes, exams, rooms and the titles and places of their personal events.";
-  }
-  if (user.shareActivityDetails) return "The other person will see the student's classes, exams, rooms and busy times.";
-  if (user.sharePrivateDetails) {
-    return "The other person will see the titles and places of the student's personal events; classes and exams appear only as busy.";
-  }
-  return "The other person will see only when the student is busy or free.";
+const localeOf = (ctx: ToolContext) => ctx.locale ?? ctx.user.locale ?? "ro";
+
+/** What becoming contacts would show the other person, in the student's language. */
+const sharingNotice = (ctx: ToolContext) => {
+  const { shareActivityDetails: activity, sharePrivateDetails: personal } = ctx.user;
+  return assistant[localeOf(ctx)].confirm.sharing[activity && personal ? "all" : activity ? "timetable" : personal ? "personal" : "busy"];
 };
 
 function failure(error: unknown) {
@@ -212,7 +212,7 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
   {
     name: "invite_contact",
     description:
-      "Prepare a contact request to an address the student gave. Ask them to confirm that address and calendar sharing, then call again with confirmed: true to send it.",
+      "Send a contact request to an address the student gave. Nothing is sent until the student says yes: call it without confirmed, ask (the app shows the address and what accepting shares), and after their yes call it again with the same address and confirmed: true.",
     input_schema: { type: "object", properties: { email: { type: "string" }, confirmed: { type: "boolean" } }, required: ["email"] },
     run(input, ctx) {
       const email = str(input.email);
@@ -225,10 +225,11 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
         if (link.requestedBy === ctx.user.id) return { error: "Nothing was sent: the student's request to them is already waiting for an answer.", contact: link.name };
         return { error: "Nothing was sent: they have already sent the student a request, which the student has to answer. Ask whether to accept it and use answer_contact_request.", sender: link.name };
       }
-      if (input.confirmed !== true) return {
-        needs_confirmation: `Ask whether to send this contact request and explain what acceptance shares. ${sharingNotice(ctx)} Call again with confirmed: true only after a yes.`,
-        recipient: email,
-      };
+      const held = needsYes(ctx, {
+        tool: "invite_contact", verb: "send", input, target: normalizeEmail(email),
+        question: `${assistant[localeOf(ctx)].confirm.invite(email)} ${sharingNotice(ctx)}`,
+      });
+      if (held) return { ...held, recipient: email };
       try {
         inviteContact(ctx.user.id, email);
       } catch (error) {
@@ -240,7 +241,7 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
   },
   {
     name: "answer_contact_request",
-    description: "Accept or decline an incoming contact request by name or e-mail. Accepting shares calendar availability according to each person's settings. Show the sender, ask first and pass confirmed: true only after a yes. Declining is one step.",
+    description: "Accept or decline an incoming contact request by name or e-mail. Accepting shares calendar availability according to each person's settings, and nothing is accepted until the student says yes: call it without confirmed, ask (the app shows the sender and what is shared), and after their yes call it again with confirmed: true. Declining is one step.",
     input_schema: {
       type: "object",
       properties: { person: { type: "string", description: "Name or e-mail of the sender." }, accept: { type: "boolean" }, confirmed: { type: "boolean" } },
@@ -254,10 +255,14 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
       const hits = named.length ? named : incoming.filter((c) => namesPerson(c.name, q));
       if (!hits.length) return { error: "No waiting request from that person.", waiting: incoming.map((c) => c.name) };
       if (hits.length > 1) return { error: "Several requests match; ask which one.", candidates: hits.map((c) => `${c.name} (${c.email})`) };
-      if (input.accept && input.confirmed !== true) return {
-        needs_confirmation: `Ask whether to accept and explain what acceptance shares. ${sharingNotice(ctx)} Call again with confirmed: true only after a yes.`,
-        sender: { name: hits[0].name, email: hits[0].email },
-      };
+      if (input.accept) {
+        const [sender] = hits;
+        const held = needsYes(ctx, {
+          tool: "answer_contact_request", verb: "accept", input, target: sender.id,
+          question: `${assistant[localeOf(ctx)].confirm.acceptContact(modelText(sender.name, 80), sender.email)} ${sharingNotice(ctx)}`,
+        });
+        if (held) return { ...held, sender: { name: sender.name, email: sender.email } };
+      }
       answerContact(ctx.user.id, hits[0].id, input.accept);
       ctx.changed = true;
       return { [input.accept ? "accepted" : "declined"]: hits[0].name };
@@ -266,7 +271,7 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
   {
     name: "remove_contact",
     description:
-      "Removes a contact: a linked account (both stop seeing each other's timetable), a request the student sent that is still waiting, or a saved person. Removing a linked account needs confirmed: true, after the student said yes.",
+      "Removes a contact: a linked account (both stop seeing each other's timetable), a request the student sent that is still waiting, or a saved person. Nothing is removed until the student says yes: call it without confirmed, ask, and after their yes call it again with confirmed: true.",
     input_schema: {
       type: "object",
       properties: { person: { type: "string", description: "The contact's name." }, confirmed: { type: "boolean" } },
@@ -276,25 +281,34 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
       const name = str(input.person);
       if (!name) return { error: "Say which contact." };
       const q = fold(name);
-      // Saved people and waiting requests go at once, so the name has to be theirs: "Mariana" is not Ana.
+      // The name has to be theirs: "Mariana" is not Ana.
       const pendingOut = contactList(ctx.user.id).filter((c) => !c.accepted && c.requestedBy === ctx.user.id && (namesPerson(c.name, q) || fold(c.email) === q));
       const hits = matchPeople(listPeople(ctx.user.id), name).filter((p) => namesPerson(p.name, name));
       if (hits.length + pendingOut.length > 1) {
         return { error: "Several contacts match; ask which one.", candidates: [...hits.map((p) => `${p.name} (${p.kind === "account" ? "linked account" : "saved person"})`), ...pendingOut.map((c) => `${c.name} (request sent)`)] };
       }
+      const t = assistant[localeOf(ctx)].confirm;
+      const held = (target: [string, string | number], question: string, verb: "remove" | "cancel" = "remove") =>
+        needsYes(ctx, { tool: "remove_contact", verb, input, target, question });
       if (pendingOut.length) {
-        cancelContactRequest(ctx.user.id, pendingOut[0].id);
+        const [request] = pendingOut;
+        const wait = held(["request", request.id], t.cancelRequest(modelText(request.name, 80)), "cancel");
+        if (wait) return wait;
+        cancelContactRequest(ctx.user.id, request.id);
         ctx.changed = true;
-        return { request_cancelled: pendingOut[0].name };
+        return { request_cancelled: request.name };
       }
       const [person] = hits;
       if (!person) return { error: `No contact called "${name}".` };
       if (person.kind === "saved") {
+        const wait = held(["saved", person.id], t.removeSaved(modelText(person.name, 80)));
+        if (wait) return wait;
         removeSavedContact(ctx.user.id, person.id);
         ctx.changed = true;
         return { removed_saved_person: person.name };
       }
-      if (input.confirmed !== true) return { needs_confirmation: `Remove ${person.name} from the student's contacts? Both will stop seeing each other's timetable.`, note: "Ask the student; if yes, call again with confirmed: true." };
+      const wait = held(["linked", person.id], t.removeContact(modelText(person.name, 80)));
+      if (wait) return wait;
       removeContact(ctx.user.id, person.id);
       ctx.changed = true;
       return { removed_contact: person.name };
@@ -368,7 +382,7 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
   {
     name: "create_group_event",
     description:
-      "Creates a group event and invites linked-account contacts to it (they answer going / not going; it is confirmed when everyone accepts, or at the reply deadline if at least two are going). Use find_meeting_slots or who_is_free first to pick a time everyone has free. Without `confirmed` nothing is created: you get a summary to read back. Invitations go to other people, so only pass confirmed: true after the student said yes. People without an account cannot be invited directly; set guest_link so the student can share a link with them.",
+      "Creates a group event and invites linked-account contacts to it (they answer going / not going; it is confirmed when everyone accepts, or at the reply deadline if at least two are going). Use find_meeting_slots or who_is_free first to pick a time everyone has free. Invitations go to other people, so nothing is created until the student says yes: call it without confirmed, ask (the app shows the event), and after their yes call it again with exactly the same details and confirmed: true. People without an account cannot be invited directly; set guest_link so the student can share a link with them.",
     input_schema: {
       type: "object",
       properties: {
@@ -423,14 +437,20 @@ export const PEOPLE_TOOLS: AssistantTool[] = [
           ...availability.filter((a) => !a.free).map((a) => a.person.name),
         ],
       };
-      if (input.confirmed !== true) {
-        return {
-          not_created_yet: summary,
-          note: summary.busy_then.length
-            ? "Someone is busy at that time, so it cannot be booked as is: propose another time with find_meeting_slots."
-            : "Read this back in one or two sentences and ask the student to confirm; then call again with the same details and confirmed: true.",
-        };
+      // Nothing to say yes to: it could not be booked.
+      if (summary.busy_then.length) {
+        return { not_created_yet: summary, note: "Someone is busy at that time, so it cannot be booked as is: propose another time with find_meeting_slots." };
       }
+      const locale = localeOf(ctx);
+      const day = (date: string) => formatDate(date, undefined, locale);
+      const held = needsYes(ctx, {
+        tool: "create_group_event", verb: "create", input,
+        // A default deadline moves with the clock, so only one the student asked for is part of the event.
+        target: [title, str(input.location) ?? null, input.date, startMin, duration, invitees.map((p) => p.id).sort(), share, given && givenMin !== undefined ? deadline : null],
+        question: assistant[locale].confirm.groupEvent(modelText(title, 120), `${day(input.date)}, ${span(startMin, endMin)}`, modelText(str(input.location) ?? "", 200),
+          invitees.map((p) => modelText(p.name, 80)).join(", "), `${day(deadline.slice(0, 10))}, ${deadline.slice(11)}`, share),
+      });
+      if (held) return { ...held, not_created_yet: summary };
       let id: string;
       try {
         id = createGroupEvent(ctx.user, {

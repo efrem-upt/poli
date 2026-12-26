@@ -3,11 +3,12 @@ import { examAudience } from "../exam-audience";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/db";
 import { isLocale } from "@/i18n/config";
+import { assistant } from "@/i18n/messages/assistant";
 import { buildings, courses as coursesTable, entries, exams, faculties, occurrenceOverrides, personalEvents, userOverrides } from "@/db/schema";
 import { normalizeEmail, type User } from "../auth";
 import { editedInterval, editorInterval, personalTimes } from "../calendar-timing";
 import { planTrip } from "../directions";
-import { googleChangedClasses, resetGoogleClass, supersedeGoogleMove } from "../google-schedule";
+import { googleChangedClasses, resetGoogleClass } from "../google-schedule";
 import { emailCalendar, isEmail } from "../export-email";
 import { holidaysBetween, isPublicHoliday } from "../holidays";
 import {
@@ -27,19 +28,22 @@ import {
   type CalEvent,
   type WeekEntry,
 } from "../schedule";
-import { DAY_NAMES, addDays, dayName, formatMinutes, isDatedMeeting, nowLocal, weekday } from "../time";
+import { DAY_NAMES, addDays, dayName, formatDate, formatMinutes, isDatedMeeting, nowLocal, weekday } from "../time";
 import { kindLabel } from "../kinds";
+import { isKeptWeek } from "../kept-weeks";
+import { saveWeeklyMove, weeklyMoveStart } from "../weekly-move";
 import { matchGroups, saveContact, SAVED_NAME_MAX } from "../saved-contacts";
 import { tentativeTimesFor } from "../group-events";
 import { listPeople, personBusy } from "../people";
 import type { AssistantChoice, StoredPreview } from "./choices";
+import { needsYes } from "./confirm";
 import { APP_TOOLS } from "./tools-app";
 import { PEOPLE_TOOLS, resolvePeople } from "./tools-people";
 import { STUDY_TOOLS } from "./tools-study";
 import { cardForLookup } from "./reply-card";
 import { courseMatcher, exactCourseMatcher, type CourseName } from "./course-match";
 import {
-  brief, canMovePersonalInChat, dated, fold, isDate, modelResult, num, ownEntryNamed, parseClock, professorRefusal, professorWeeks, str, strList, studentCourses, weekSet, words,
+  brief, canMovePersonalInChat, dated, fold, isDate, modelResult, modelText, num, ownEntryNamed, parseClock, professorRefusal, professorWeeks, str, strList, studentCourses, weekSet, words,
   type AssistantTool, type ToolContext,
 } from "./toolkit";
 
@@ -99,7 +103,8 @@ function dayPreview(
   p: {
     action: "add" | "move";
     title: string;
-    when: { date: string } | { weekday: number };
+    /** `from` is the first date shown for a weekly time that does not start right away. */
+    when: { date: string } | { weekday: number; from?: string };
     startMin: number;
     endMin: number;
     from?: { date: string; startMin: number; endMin: number };
@@ -108,7 +113,7 @@ function dayPreview(
     change: StoredPreview["change"];
   },
 ): StoredPreview {
-  const date = "date" in p.when ? p.when.date : nextOnWeekday(p.when.weekday);
+  const date = "date" in p.when ? p.when.date : p.when.from ?? nextOnWeekday(p.when.weekday);
   const range = { startMin: p.startMin, endMin: p.endMin };
   const weekly = !("date" in p.when);
   const busy = (weekly ? weeklyEvents(user, weekday(date), date, 8) : eventsBetween(user, date, date))
@@ -160,7 +165,7 @@ function weeklyEvents(user: User, day: number, from: string, days: number): CalE
  */
 function overlapsFor(
   user: User,
-  when: { date: string } | { weekday: number },
+  when: { date: string } | { weekday: number; from?: string },
   startMin: number,
   endMin: number,
   skip: (e: CalEvent) => boolean = () => false,
@@ -168,7 +173,7 @@ function overlapsFor(
   const range = { startMin, endMin };
   if ("date" in when) return eventsBetween(user, when.date, when.date).filter((e) => !skip(e) && overlaps(e, range)).map(brief);
   const seen = new Set<string>();
-  return weeklyEvents(user, when.weekday, nowLocal().date, 14)
+  return weeklyEvents(user, when.weekday, when.from ?? nowLocal().date, 14)
     .filter((e) => !skip(e) && overlaps(e, range))
     .filter((e) => {
       // A weekly class shows up once per week; report it once.
@@ -555,7 +560,7 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "show_choices",
     description:
-      "Show tappable buttons under your reply: time slots to choose from (give date, start and end so they render as calendar options), or quick answers to a question. A tapped button sends its `reply` as the student's next message. Call it at most once per reply. Not for confirming a change: add_personal_event and move_personal_event show their own preview with an Accept button.",
+      "Show tappable buttons under your reply: time slots to choose from (give date, start and end so they render as calendar options), or quick answers to a question. A tapped button sends its `reply` as the student's next message. Call it at most once per reply. Not for confirming a change: add_personal_event and move_personal_event show their own preview with an Accept button, and for a tool that answers needs_confirmation the app shows Yes and No itself.",
     input_schema: {
       type: "object",
       properties: {
@@ -714,7 +719,7 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "move_class",
     description:
-      "Preview moving a recurring class to another weekday, time or room for the entire series in the student's own timetable. For one occurrence use move_class_once. Dates a professor set (weeks_set_by_professor) stay as the professor set them. Only save after the student confirms the preview.",
+      "Preview moving a recurring class to another weekday, time or room for this week and all following ones in the student's own timetable; earlier weeks stay as they were. For one occurrence use move_class_once. Dates a professor set (weeks_set_by_professor) stay as the professor set them. Only save after the student confirms the preview.",
     input_schema: {
       type: "object",
       properties: {
@@ -726,6 +731,7 @@ const CORE_TOOLS: AssistantTool[] = [
         start: { type: "string", description: "New start time, HH:MM." },
         end: { type: "string", description: "New end time, HH:MM. Defaults to keeping the same duration." },
         room: { type: "string", description: "New room, if it changes." },
+        from_date: { type: "string", format: "date", description: "A date in the first week that changes, only when the student names one (\"from November on\"). Left out: from the next session that has not begun." },
         confirmed: { type: "boolean", description: "Save only after the student accepts the preview." },
         allow_overlap: { type: "boolean", description: "Move even if the new time overlaps other events; only after the student agreed." },
       },
@@ -750,35 +756,42 @@ const CORE_TOOLS: AssistantTool[] = [
       const endMin = parseClock(input.end) ?? startMin + (e.endMin - e.startMin);
       if (!Number.isInteger(day) || day < 1 || day > 7 || endMin <= startMin || endMin > 1440) return { error: "Invalid weekday or time." };
       const room = str(input.room) ?? e.room;
-      if (day === e.day && startMin === e.startMin && endMin === e.endMin && room === e.room) return { error: "That is already its time." };
+      const move = { day, startMin, endMin, ...(str(input.room) ? { room: str(input.room) } : {}) };
+      const from = str(input.from_date);
+      const starts = weeklyMoveStart(ctx.user, e.entryId, move, from);
+      if (!starts) return { error: "This class has no session left to move for this week and the following ones. For a single date use move_class_once." };
+      // The same time still changes something when an earlier weekly move began in a later week.
+      if (day === e.day && startMin === e.startMin && endMin === e.endMin && room === e.room
+        && !starts.kept) return { error: "That is already its time." };
       const target = `${DAY_NAMES[day]} ${formatMinutes(startMin)}–${formatMinutes(endMin)}`;
-      const itself = (x: CalEvent) => x.entryId === e.entryId && !x.originalDate;
+      const scope = { from_date: starts.date, earlier_weeks: "stay as they were" };
+      const itself = (x: CalEvent) => x.entryId === e.entryId && (!x.originalDate || !!x.kept);
       const set = professorWeeks(ctx.user.id, e).map(weekSet);
       const fixed = set.length ? { weeks_set_by_professor: set } : {};
-      const clash = overlapsFor(ctx.user, { weekday: day }, startMin, endMin, itself);
+      const clash = overlapsFor(ctx.user, { weekday: day, from: starts.date }, startMin, endMin, itself);
       if (input.confirmed !== true) {
         ctx.preview = dayPreview(ctx.user, {
-          action: "move", title: `${e.title} (${e.kind})`, when: { weekday: day }, startMin, endMin, skip: itself,
-          from: { date: nextOnWeekday(e.day), startMin: e.startMin, endMin: e.endMin },
+          action: "move", title: `${e.title} (${e.kind})`, when: { weekday: day, from: starts.date }, startMin, endMin, skip: itself,
+          from: starts.was,
           roomChange: room && room !== e.room ? { from: e.room, to: room } : undefined,
-          change: { tool: "move_class", args: { entry_id: e.entryId, to_weekday: day, start: formatMinutes(startMin), end: formatMinutes(endMin), room: str(input.room) } },
+          change: { tool: "move_class", args: { entry_id: e.entryId, to_weekday: day, start: formatMinutes(startMin), end: formatMinutes(endMin), room: str(input.room), from_date: from } },
         });
-        return { preview_shown: { class: ctx.preview.title, to: target, whole_series: true }, overlaps: clash.length ? clash : undefined, ...fixed,
+        ctx.preview.following = true;
+        return { preview_shown: { class: ctx.preview.title, to: target, this_week_and_following: true, ...scope }, overlaps: clash.length ? clash : undefined, ...fixed,
           note: set.length ? `${PREVIEW_NOTE} ${WEEKLY_NOTE}` : PREVIEW_NOTE };
       }
       if (clash.length && input.allow_overlap !== true) return { not_moved: `${e.title} (${e.kind})`, to: target, overlaps: clash, ...fixed, hint: OVERLAP_HINT };
-      upsertOverride(ctx.user.id, e.entryId, { hidden: false, day, startMin, endMin, ...(str(input.room) ? { room } : {}) });
-      supersedeGoogleMove(ctx.user.id, e.entryId, { time: day !== e.day || startMin !== e.startMin || endMin !== e.endMin,
+      saveWeeklyMove(ctx.user, e.entryId, move, from, { time: day !== e.day || startMin !== e.startMin || endMin !== e.endMin,
         room: str(input.room) ? room : undefined });
       ctx.changed = true;
-      return { moved: `${e.title} (${e.kind})`, to: target, room: str(input.room) ?? e.room, overlaps: clash.length ? clash : undefined, ...fixed,
+      return { moved: `${e.title} (${e.kind})`, to: target, ...scope, room: str(input.room) ?? e.room, overlaps: clash.length ? clash : undefined, ...fixed,
         ...(set.length ? { note: WEEKLY_NOTE } : {}) };
     },
   },
   {
     name: "move_class_once",
     description:
-      "Move a single occurrence of a class (for example only next Wednesday's lab) to another date or time in the student's own calendar; every other week stays as it is. Use it whenever the student means one particular day; use move_class only when they want every week changed. Without `confirmed` it changes nothing and shows the student a preview of the new day to accept; use that first. A session a professor moved, cancelled or added cannot be moved.",
+      "Move a single occurrence of a class (for example only next Wednesday's lab) to another date or time in the student's own calendar; every other week stays as it is. Use it whenever the student means one particular day; use move_class only when they want this week and all following ones changed. Without `confirmed` it changes nothing and shows the student a preview of the new day to accept; use that first. A session a professor moved, cancelled or added cannot be moved.",
     input_schema: {
       type: "object",
       properties: {
@@ -877,7 +890,7 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "restore_class",
     description:
-      "Undo the student's personal changes to a named course (hidden or moved classes, including ones deleted or changed in Google Calendar). Without a course, this undoes every class change. Ask first and pass confirmed: true only after the student agrees to restore everything.",
+      "Undo the student's personal changes to a named course (hidden or moved classes, including ones deleted or changed in Google Calendar). Without a course, this undoes every class change. Undoing everything, or more than one course in a reply, waits for the student's yes: call it without confirmed, ask, and after their yes call it again the same way with confirmed: true.",
     input_schema: { type: "object", properties: { course: { type: "string" }, confirmed: { type: "boolean" } } },
     run(input, ctx) {
       const db = getDb();
@@ -889,6 +902,7 @@ const CORE_TOOLS: AssistantTool[] = [
       const google = semester ? db.select({ id: entries.id }).from(entries)
         .where(and(inArray(entries.id, googleChangedClasses(ctx.user.id)), eq(entries.semesterId, semester.id))).all().map((e) => e.id) : [];
       let wanted: Set<number> | null = null;
+      let named: string[] = [];
       if (course) {
         if (!semester) return { error: "No semester configured." };
         // The changed classes themselves: a hidden one is absent from the effective week, and it
@@ -898,7 +912,9 @@ const CORE_TOOLS: AssistantTool[] = [
           .innerJoin(coursesTable, eq(coursesTable.id, entries.courseId))
           .where(and(inArray(entries.id, ids), eq(entries.semesterId, semester.id))).all();
         const means = courseMatcher(course, [...studentCourses(ctx.user), ...changed]);
-        wanted = new Set(changed.filter(means).map((e) => e.entryId));
+        const meant = changed.filter(means);
+        wanted = new Set(meant.map((e) => e.entryId));
+        named = [...new Set(meant.map((e) => e.title))];
       }
       const pick = <T extends { entryId: number }>(rows: T[]) => (wanted ? rows.filter((o) => wanted.has(o.entryId)) : rows);
       const weeklyHits = pick(weekly);
@@ -906,18 +922,33 @@ const CORE_TOOLS: AssistantTool[] = [
       const googleHits = google.filter((id) => !wanted || wanted.has(id));
       // A class changed both here and in Google is one change.
       const weeklyCount = new Set([...weeklyHits.map((o) => o.entryId), ...googleHits]).size;
-      const restored = weeklyCount + onceHits.length;
-      if (!course && restored && input.confirmed !== true) return {
-        needs_confirmation: "Ask whether to undo every hidden or moved class, including one-off moves. Call again with confirmed: true only after a yes.",
-        weekly_changes: weeklyCount, one_off_moves: onceHits.length,
-      };
+      // Weeks a weekly move kept as they were go back with it: they are not changes of their own.
+      const oneOffs = onceHits.filter((o) => !isKeptWeek(o)).length;
+      const restored = weeklyCount + oneOffs;
+      // One named course goes at once. More than that in one reply is "restore everything" by another route.
+      const together = [...new Set([...(ctx.restoredCourses ?? []), ...named])];
+      if (restored && (!course || together.length > 1)) {
+        const byNumber = (a: number, b: number) => a - b;
+        const t = assistant[ctx.locale ?? ctx.user.locale ?? "ro"].confirm;
+        const held = needsYes(ctx, {
+          tool: "restore_class", verb: "restore", input,
+          target: { weekly: [...new Set([...weeklyHits.map((o) => o.entryId), ...googleHits])].sort(byNumber), once: onceHits.map((o) => o.id).sort(byNumber) },
+          question: course
+            ? t.restoreCourses(named.map((name) => modelText(name, 120)).join(", "), weeklyCount, oneOffs)
+            : t.restore(weeklyCount, oneOffs),
+        });
+        if (held) return { ...held, weekly_changes: weeklyCount, one_off_moves: oneOffs };
+      }
       db.transaction((tx) => {
         if (weeklyHits.length) tx.delete(userOverrides).where(and(eq(userOverrides.userId, ctx.user.id), inArray(userOverrides.id, weeklyHits.map((o) => o.id)))).run();
         if (onceHits.length) tx.delete(occurrenceOverrides).where(and(eq(occurrenceOverrides.userId, ctx.user.id), inArray(occurrenceOverrides.id, onceHits.map((o) => o.id)))).run();
       });
       // As the calendar's reset button does.
       for (const id of googleHits) resetGoogleClass(ctx.user.id, id);
-      if (restored) ctx.changed = true;
+      if (restored) {
+        ctx.changed = true;
+        ctx.restoredCourses = together;
+      }
       return { restored };
     },
   },
@@ -1088,7 +1119,7 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "remove_personal_event",
     description:
-      "Delete one personal event by id or part of its title. If several match, ask which one. For all matches pass all: true, show the count and ask for a yes before calling again with confirmed: true.",
+      "Delete one personal event by id or part of its title. If several match, ask which one; for all matches pass all: true. Nothing is deleted until the student says yes: call it without confirmed, ask, and after their yes call it again with confirmed: true.",
     input_schema: {
       type: "object",
       properties: {
@@ -1110,10 +1141,18 @@ const CORE_TOOLS: AssistantTool[] = [
         .all()
         .filter((p) => (id === undefined || p.id === id) && (!q || fold(p.title).includes(q)));
       if (hits.length > 1 && input.all !== true) return { error: "Several events match; ask which one.", candidates: hits.map(describePersonal) };
-      if (input.all === true && hits.length && input.confirmed !== true) return {
-        needs_confirmation: "Ask whether to delete all the matching events. Call again with confirmed: true only after the student says yes.",
-        count: hits.length, matches: hits.map(describePersonal),
-      };
+      if (hits.length) {
+        const locale = ctx.locale ?? ctx.user.locale ?? "ro";
+        const t = assistant[locale].confirm;
+        const listed = hits.slice(0, 8).map((p) => t.ownEvent(modelText(p.title, 80), `${p.date
+          ? formatDate(p.date, undefined, locale) : t.everyWeek(dayName(p.day ?? 1, locale))}, ${formatMinutes(p.startMin)}–${formatMinutes(p.endMin)}`));
+        const held = needsYes(ctx, {
+          tool: "remove_personal_event", verb: "remove", input,
+          target: hits.map((p) => p.id).sort((a, b) => a - b),
+          question: t.deleteEvents(listed.join(", "), hits.length - listed.length),
+        });
+        if (held) return { ...held, count: hits.length, matches: hits.map(describePersonal) };
+      }
       if (hits.length) db.delete(personalEvents).where(and(eq(personalEvents.userId, ctx.user.id), inArray(personalEvents.id, hits.map((p) => p.id)))).run();
       if (hits.length) ctx.changed = true;
       return { removed: hits.map((p) => describePersonal(p)) };
@@ -1122,17 +1161,20 @@ const CORE_TOOLS: AssistantTool[] = [
   {
     name: "email_calendar",
     description:
-      "E-mail the student's .ics calendar. The saved export and sign-in addresses need no confirmation. For any other address call without confirmed first, ask whether to share this calendar with that exact recipient, then pass confirmed: true only after a yes.",
+      "E-mail the student's .ics calendar. The saved export and sign-in addresses need no confirmation. To any other address nothing is sent until the student says yes: call it without confirmed, ask, and after their yes call it again with the same address and confirmed: true.",
     input_schema: { type: "object", properties: { to: { type: "string", description: "The exact recipient requested. Defaults to the saved export or sign-in address." }, confirmed: { type: "boolean" } } },
     async run(input, ctx) {
       const { user, locale } = ctx;
       const to = str(input.to);
       if (input.to !== undefined && (!to || !isEmail(to))) return { error: "Ask for one valid e-mail address." };
       const knownAddress = to && [user.email, user.exportEmail].find((address) => address && normalizeEmail(address) === normalizeEmail(to));
-      if (to && !knownAddress && input.confirmed !== true) return {
-        needs_confirmation: "Ask whether to share the calendar attachment with this recipient. Call again with this address and confirmed: true only after a yes.",
-        recipient: to,
-      };
+      if (to && !knownAddress) {
+        const held = needsYes(ctx, {
+          tool: "email_calendar", verb: "send", input, target: normalizeEmail(to),
+          question: assistant[ctx.locale ?? user.locale ?? "ro"].confirm.email(to),
+        });
+        if (held) return { ...held, recipient: to };
+      }
       const result = await emailCalendar(user, knownAddress || to, undefined, user.locale ?? locale ?? "en", { rememberAddress: false });
       if (!result.ok) return { error: result.error };
       ctx.emailedTo = result.sentTo;
@@ -1204,6 +1246,11 @@ export function runTool(name: string, input: unknown, ctx: ToolContext): unknown
     // Without confirmPreview a confirmed call saves at once and leaves no preview: nothing is lost then.
     const savedAtOnce = changesCalendar && args.confirmed === true && !ctx.confirmPreview;
     if (earlier && !savedAtOnce && JSON.stringify(earlier.change) !== JSON.stringify(proposed?.change)) result = withDropped(result, earlier);
+    // One reply asks for one yes: a preview made after a held action takes its place.
+    if (changesCalendar && ctx.preview && ctx.pending) {
+      result = { ...(result as object), no_longer_waiting: `Only one thing can wait for a yes per reply. Not done and no longer asked: ${ctx.pending.question}` };
+      ctx.pending = undefined;
+    }
     if (result instanceof Promise) return result.then((value) => modelResult(value)).catch((err: Error) => modelResult({ error: err.message }));
     const value = modelResult(result);
     if (supportsCard && value && typeof value === "object") {

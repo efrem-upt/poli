@@ -1,6 +1,7 @@
 import "server-only";
 import { examReminders, REMINDER_DAYS } from "../reminders";
 import { everydayTip } from "../examTips";
+import { assistant } from "@/i18n/messages/assistant";
 import { guide } from "@/i18n/messages/guide";
 import { isLocale } from "@/i18n/config";
 import { attendanceRecords, markAttendance, summarizeAttendance } from "../attendance";
@@ -12,9 +13,10 @@ import { makeupSessions, practicalsInWeek } from "../labs";
 import { currentSemester, eventsBetween, studentWeek } from "../schedule";
 import { semesterOverview } from "../semester-overview";
 import { clearStudyPlan, proposeStudyPlan, saveStudyPlan, studyBlocks } from "../study-plan";
-import { DAY_NAMES, addDays, describeWeeks, formatMinutes, nowLocal, weekday } from "../time";
+import { DAY_NAMES, addDays, describeWeeks, formatDateRange, formatMinutes, nowLocal, weekday } from "../time";
+import { needsYes } from "./confirm";
 import { courseMatcher } from "./course-match";
-import { brief, dated, fold, isDate, num, ownEntryNamed, parseClock, professorWeeks, span, str, studentCourses, weekSet, type AssistantTool } from "./toolkit";
+import { brief, dated, fold, isDate, modelText, num, ownEntryNamed, parseClock, professorWeeks, span, str, studentCourses, weekSet, type AssistantTool } from "./toolkit";
 
 /** Tools about studying: which labs run this week, making up a missed lab, the exam study plan, attendance. */
 
@@ -138,7 +140,7 @@ export const STUDY_TOOLS: AssistantTool[] = [
   {
     name: "plan_exam_study",
     description:
-      "Builds a study plan for the exam session, working backwards from each exam: study blocks in the student's free time on the days before it, never on an exam day, the last block being a final review. Each exam usually has two sittings; the plan prepares for the first and lists the later one. Without `confirmed` nothing is saved: describe the proposal briefly (per exam: how many blocks and on which days) and ask whether to add it to the calendar. With confirmed: true the blocks are saved as the student's own events, replacing any earlier study plan. If the faculty has not published exam dates yet, ask the student for the dates they know and pass them in `extra_exams`.",
+      "Builds a study plan for the exam session, working backwards from each exam: study blocks in the student's free time on the days before it, never on an exam day, the last block being a final review. Each exam usually has two sittings; the plan prepares for the first and lists the later one. Saving replaces any earlier study plan, so nothing is saved until the student says yes: call it without confirmed, describe the proposal briefly (per exam: how many blocks and on which days) and ask whether to add it to the calendar; after their yes call it again with the same settings and confirmed: true. If the faculty has not published exam dates yet, ask the student for the dates they know and pass them in `extra_exams`.",
     input_schema: {
       type: "object",
       properties: {
@@ -209,25 +211,50 @@ export const STUDY_TOOLS: AssistantTool[] = [
       const shortfall = plan.short.length
         ? plan.short.map((s) => `${s.course}: only ${s.planned} of ${s.wanted} blocks fit before it`)
         : undefined;
-      if (input.confirmed !== true) {
+      const locale = ctx.locale ?? ctx.user.locale ?? "ro";
+      const replaced = studyBlocks(ctx.user.id).length;
+      const proposal = { proposal: perExam, total_blocks: plan.sessions.length, could_not_fit: shortfall, currently_saved_blocks: replaced };
+      // Saving an empty plan would only delete the blocks saved before.
+      if (!plan.sessions.length) return { ...proposal, note: "No block fits before these exams, so there is nothing to save. Say so and offer other settings." };
+      const t = assistant[locale].confirm;
+      const listed = plan.exams.flatMap((x) => {
+        const blocks = plan.sessions.filter((s) => s.examKey === x.key);
+        return blocks.length ? [t.planExam(modelText(x.course, 120), blocks.length, formatDateRange(blocks[0].date, blocks.at(-1)!.date, locale))] : [];
+      });
+      const today = nowLocal().date;
+      const held = needsYes(ctx, {
+        tool: "plan_exam_study", verb: "save", input,
+        // Today's blocks start later as the clock moves: that is still the plan the student said yes to.
+        // The hours asked for count too, or changing them could move today's blocks unnoticed.
+        target: [parseClock(input.earliest) ?? null, parseClock(input.latest) ?? null,
+          plan.sessions.map((s) => [s.date, s.date === today ? s.endMin - s.startMin : [s.startMin, s.endMin], s.examKey, s.review])],
+        question: t.studyPlan(listed.join("; "), plan.sessionMinutes, replaced),
+      });
+      if (held) {
         return {
-          proposal: perExam,
-          total_blocks: plan.sessions.length,
-          could_not_fit: shortfall,
-          currently_saved_blocks: studyBlocks(ctx.user.id).length,
-          note: "Nothing is saved yet. Summarise this in a few short sentences (do not read out every block) and ask whether to add it to the calendar; offer the choice with show_choices, for example \"Add it to my calendar\", \"Fewer hours\", \"Start earlier\". To save, call this again with the same settings and confirmed: true.",
+          ...proposal, ...held,
+          note: "Nothing is saved yet. Summarise this in a few short sentences (do not read out every block) and ask whether to add it to the calendar. The student is shown the plan with Yes and No buttons under your reply, so do not call show_choices. Only when their next message says yes, call this again with the same settings and confirmed: true.",
         };
       }
-      const saved = saveStudyPlan(ctx.user.id, plan.sessions, ctx.locale ?? ctx.user.locale ?? "ro");
+      const saved = saveStudyPlan(ctx.user.id, plan.sessions, locale);
       ctx.changed = true;
       return { saved_blocks: saved, plan: perExam, could_not_fit: shortfall, note: "The blocks are in the student's calendar as their own events and can be moved or removed like any other; clear_study_plan removes them all." };
     },
   },
   {
     name: "clear_study_plan",
-    description: "Removes every study block that plan_exam_study put in the student's calendar.",
-    input_schema: { type: "object", properties: {} },
-    run(_input, ctx) {
+    description: "Removes every study block that plan_exam_study put in the student's calendar. Nothing is removed until the student says yes: call it without confirmed, ask, and after their yes call it again with confirmed: true.",
+    input_schema: { type: "object", properties: { confirmed: { type: "boolean" } } },
+    run(input, ctx) {
+      const blocks = studyBlocks(ctx.user.id);
+      if (blocks.length) {
+        const held = needsYes(ctx, {
+          tool: "clear_study_plan", verb: "remove", input,
+          target: blocks.map((b) => b.id).sort((a, b) => a - b),
+          question: assistant[ctx.locale ?? ctx.user.locale ?? "ro"].confirm.clearPlan(blocks.length),
+        });
+        if (held) return held;
+      }
       const removed = clearStudyPlan(ctx.user.id);
       if (removed) ctx.changed = true;
       return { removed_blocks: removed };

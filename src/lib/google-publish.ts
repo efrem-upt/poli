@@ -105,14 +105,20 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
     }
     let googleId = link.googleId;
     let acknowledged = current;
+    // As in two-way mode, a write is recorded before it is sent. Should its answer be lost, a later
+    // two-way download takes it for Poli's own and keeps what was changed here since. What the
+    // student set in Google is left out: that stays theirs.
+    const record = (sent: Partial<CalendarFields>) => db.update(googleEventLinks)
+      .set({ pending: Object.fromEntries(Object.entries(sent).filter(([key]) => !(key in overrides))) }).where(where).run();
     if (!current || current.status === "cancelled") {
       if (link.remote || current) {
         googleId = freshId();
         db.transaction(tx => {
-          tx.update(googleEventLinks).set({ googleId, remote: null, pending: desired }).where(where).run();
+          tx.update(googleEventLinks).set({ googleId, remote: null }).where(where).run();
           tx.update(googleExceptions).set({ parentId: googleId }).where(and(eq(googleExceptions.userId, id), eq(googleExceptions.parentId, link.googleId))).run();
         });
       }
+      record(desired);
       acknowledged = await api<GoogleEvent>("POST", path, { id: googleId, ...googleBody(desired), extendedProperties: { private: { uptOrar: uid } } });
       writes++;
     } else {
@@ -128,6 +134,7 @@ export async function publishCalendar(user: User, locale: Locale, inventory: Goo
         Object.assign(patch, { [key]: desired[key] });
       }
       if (Object.keys(patch).length) {
+        record(patch);
         acknowledged = await api<GoogleEvent>("PATCH", url(googleId), googleBody(patch, true), current.etag);
         writes++;
       }

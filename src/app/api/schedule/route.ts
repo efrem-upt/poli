@@ -5,13 +5,14 @@ import { occurrenceOverrides, personalEvents, userOverrides } from "@/db/schema"
 import { getT } from "@/i18n/server";
 import { getUser } from "@/lib/auth";
 import { queueGoogleSync } from "@/lib/google-worker";
-import { resetGoogleClass, supersedeGoogleMove } from "@/lib/google-schedule";
+import { resetGoogleClass } from "@/lib/google-schedule";
 import { editedInterval, personalTimes } from "@/lib/calendar-timing";
 import { professorWeeks } from "@/lib/assistant/toolkit";
 import { currentSemester, studentOwnsEntry, studentWeek } from "@/lib/schedule";
 import { respondToSponsoredEvent } from "@/lib/sponsored-events";
 import { nowLocal } from "@/lib/time";
 import { setUptSubscription } from "@/lib/upt-events";
+import { saveWeeklyMove, undoWeekMove } from "@/lib/weekly-move";
 
 /** A student's personal changes to their own timetable. */
 const personal = {
@@ -31,6 +32,8 @@ const Body = z.discriminatedUnion("action", [
     startMin: z.number().int().min(0).max(1439),
     endMin: z.number().int().min(1).max(1440),
     room: z.string().trim().max(60).optional(),
+    // The date of the occurrence the student opened: the move applies from its week on.
+    from: z.iso.date().optional(),
   }),
   z.object({
     action: z.literal("reset"),
@@ -80,34 +83,32 @@ export async function POST(request: Request) {
           return Response.json({ error: t.calendar.api.movedByProfessor(held.professor ?? t.common.time.aProfessor) }, { status: 409 });
         }
       }
-      const patch =
-        body.action === "hide"
-          ? { hidden: true }
-          : { hidden: false, day: body.day, startMin: body.startMin, endMin: body.endMin, room: body.room || null };
-      db.insert(userOverrides)
-        .values({ userId: user.id, entryId: body.entryId, ...patch })
-        .onConflictDoUpdate({ target: [userOverrides.userId, userOverrides.entryId], set: { ...patch, updatedAt: new Date().toISOString() } })
-        .run();
-      if (body.action === "move") supersedeGoogleMove(user.id, body.entryId, { time: true, room: body.room || null });
+      if (body.action === "hide") {
+        const patch = { hidden: true };
+        db.insert(userOverrides)
+          .values({ userId: user.id, entryId: body.entryId, ...patch })
+          .onConflictDoUpdate({ target: [userOverrides.userId, userOverrides.entryId], set: { ...patch, updatedAt: new Date().toISOString() } })
+          .run();
+      } else {
+        const room = body.room || null;
+        saveWeeklyMove(user, body.entryId, { day: body.day, startMin: body.startMin, endMin: body.endMin, room }, body.from,
+          { time: true, room });
+      }
       break;
     }
     case "reset":
-      db.delete(occurrenceOverrides)
-        .where(
-          and(
-            eq(occurrenceOverrides.userId, user.id),
-            body.entryId ? eq(occurrenceOverrides.entryId, body.entryId) : undefined,
-            body.date ? eq(occurrenceOverrides.date, body.date) : undefined,
-          ),
-        )
-        .run();
       // Undoing a one-week move leaves the weekly arrangement alone.
-      if (!body.date) {
-        resetGoogleClass(user.id, body.entryId);
-        db.delete(userOverrides)
-          .where(and(eq(userOverrides.userId, user.id), body.entryId ? eq(userOverrides.entryId, body.entryId) : undefined))
-          .run();
+      if (body.date) {
+        undoWeekMove(user.id, body.date, body.entryId);
+        break;
       }
+      db.delete(occurrenceOverrides)
+        .where(and(eq(occurrenceOverrides.userId, user.id), body.entryId ? eq(occurrenceOverrides.entryId, body.entryId) : undefined))
+        .run();
+      resetGoogleClass(user.id, body.entryId);
+      db.delete(userOverrides)
+        .where(and(eq(userOverrides.userId, user.id), body.entryId ? eq(userOverrides.entryId, body.entryId) : undefined))
+        .run();
       break;
     case "addPersonal":
     case "updatePersonal": {

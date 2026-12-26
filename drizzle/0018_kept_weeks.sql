@@ -1,0 +1,1 @@
+ALTER TABLE `occurrence_overrides` ADD `kept` text;

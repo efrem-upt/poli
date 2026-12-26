@@ -10,6 +10,7 @@ import { applyStudyProfile, profileError, type StudyProfile } from "../study-pro
 import { studentBuildings } from "../campus-buildings";
 import { planCampusRoute } from "../campuspath/assistant";
 import { listClassrooms } from "../campuspath/client";
+import { assistant } from "@/i18n/messages/assistant";
 import { campus } from "@/i18n/messages/campus";
 import { settings } from "@/i18n/messages/settings";
 import { rotateCalendarFeed } from "../auth";
@@ -18,8 +19,9 @@ import { publicBaseUrl } from "../export-email";
 import { matchGroups } from "../saved-contacts";
 import { courseChoices, currentSemester, describeGroup, eventsBetween, hiddenClasses, unhideClass, needsSlot } from "../schedule";
 import { DAY_NAMES, addDays, formatMinutes, nowLocal } from "../time";
+import { needsYes } from "./confirm";
 import { courseMatcher } from "./course-match";
-import { addLink, brief, fold, num, parseClock, span, str, type AssistantTool } from "./toolkit";
+import { addLink, brief, fold, modelText, num, parseClock, span, str, type AssistantTool } from "./toolkit";
 
 /** Tools for the things the Settings page does: profile, course choices, language, plus opening a page. */
 
@@ -85,7 +87,7 @@ export const APP_TOOLS: AssistantTool[] = [
   },
   {
     name: "set_group",
-    description: "Change the student's timetable profile. Supply a group name or a programme_id, year and group_id from find_programmes. Omit group_id for a programme without published groups. Confirm the exact selection with the student before replacing course choices and class changes.",
+    description: "Change the student's timetable profile. Supply a group name or a programme_id, year and group_id from find_programmes. Omit group_id for a programme without published groups. It replaces course choices and class changes, so nothing changes until the student says yes: call it without confirmed, ask, and after their yes call it again with the same selection and confirmed: true.",
     input_schema: { type: "object", properties: {
       group: { type: "string" }, programme_id: { type: "integer" }, year: { type: "integer" }, group_id: { type: "integer" }, confirmed: { type: "boolean" },
     } },
@@ -113,7 +115,12 @@ export const APP_TOOLS: AssistantTool[] = [
         label = `${match.group} (${match.faculty})`;
       }
       if (ctx.user.specializationId === profile.specializationId && ctx.user.year === profile.year && ctx.user.groupId === profile.groupId) return { error: "That is already the student's profile." };
-      if (input.confirmed !== true) return { needs_confirmation: `Switch the timetable to ${label}? Ask before replacing the existing timetable choices and class changes.` };
+      const held = needsYes(ctx, {
+        tool: "set_group", verb: "change", input, target: [profile.specializationId, profile.year, profile.groupId],
+        // applyStudyProfile keeps the choices while the group stays the same.
+        question: assistant[ctx.locale ?? ctx.user.locale ?? "ro"].confirm.group(modelText(label, 200), ctx.user.groupId !== profile.groupId),
+      });
+      if (held) return held;
       applyStudyProfile(ctx.user, profile);
       Object.assign(ctx.user, profile);
       ctx.changed = true;
@@ -150,7 +157,7 @@ export const APP_TOOLS: AssistantTool[] = [
   {
     name: "set_course_choice",
     description:
-      "Show or hide a course in the student's personal timetable, or choose a lab time. This edits their calendar only. See list_course_choices for courses and slot numbers.",
+      "Show or hide a course in the student's personal timetable, or choose a lab time. This edits their calendar only. A hidden course's published exams stay, with their reminders. See list_course_choices for courses and slot numbers.",
     input_schema: {
       type: "object",
       properties: {
@@ -363,10 +370,14 @@ export const APP_TOOLS: AssistantTool[] = [
   },
   {
     name: "renew_calendar_link",
-    description: "Replace the private calendar subscription link. Tell the student all old subscriptions stop updating and ask for a yes before passing confirmed: true.",
+    description: "Replace the private calendar subscription link; all old subscriptions stop updating. Nothing changes until the student says yes: call it without confirmed, ask, and after their yes call it again with confirmed: true.",
     input_schema: { type: "object", properties: { confirmed: { type: "boolean" } } },
     run(input, ctx) {
-      if (input.confirmed !== true) return { needs_confirmation: "Replace the private feed address and invalidate the old subscriptions?" };
+      const held = needsYes(ctx, {
+        tool: "renew_calendar_link", verb: "change", input, target: null,
+        question: assistant[ctx.locale ?? ctx.user.locale ?? "ro"].confirm.calendarLink,
+      });
+      if (held) return held;
       rotateCalendarFeed(ctx.user.id);
       ctx.changed = true;
       addLink(ctx, settings[ctx.locale ?? "en"].export.file.title, "/timetable-settings#export");
@@ -375,7 +386,7 @@ export const APP_TOOLS: AssistantTool[] = [
   },
   {
     name: "google_calendar",
-    description: "Check the Google Calendar connection, open the student's consent screen, sync their dedicated Poli calendar using the direction selected in Settings, or disconnect it. Ask before syncing or disconnecting.",
+    description: "Check the Google Calendar connection, open the student's consent screen, sync their dedicated Poli calendar using the direction selected in Settings, or disconnect it. Syncing and disconnecting wait for the student's yes: call without confirmed, ask, and after their yes call again with the same action and confirmed: true.",
     input_schema: { type: "object", properties: {
       action: { type: "string", enum: ["status", "connect", "sync", "disconnect"] }, confirmed: { type: "boolean" },
     }, required: ["action"] },
@@ -391,7 +402,12 @@ export const APP_TOOLS: AssistantTool[] = [
       }
       if (!connected) return { error: configured ? t.notConnected : "Google Calendar is not configured." };
       if (input.action !== "disconnect" && input.action !== "sync") return { error: "Choose sync or disconnect for an existing connection." };
-      if (input.confirmed !== true) return { needs_confirmation: input.action === "sync" ? (googleSyncMode(user.id) === "one_way" ? "Publish your Poli timetable to Google Calendar?" : "Sync changes between Poli and your Poli calendar in Google?") : "Disconnect Google Calendar? The existing Google calendar will remain in your account." };
+      const mode = googleSyncMode(user.id);
+      const asks = assistant[ctx.locale ?? user.locale ?? "ro"].confirm;
+      const held = needsYes(ctx, input.action === "sync"
+        ? { tool: "google_calendar", verb: "sync", input, target: ["sync", mode], question: mode === "one_way" ? asks.googlePublish : asks.googleSync }
+        : { tool: "google_calendar", verb: "disconnect", input, target: ["disconnect"], question: asks.googleDisconnect });
+      if (held) return held;
       if (input.action === "disconnect") {
         disconnectGoogle(user.id);
         ctx.changed = true;

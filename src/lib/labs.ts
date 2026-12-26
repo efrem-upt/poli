@@ -248,7 +248,8 @@ export function makeupSessions(
       const dates = eventsBetween(user, semester.startDate, end).filter(sameActivity).map((e) => e.date);
       // A one-off move can put the nearest real session outside the published term.
       const outsideTerm = new Set([...occurrenceMoves(user.id).values()]
-        .filter((move) => mineIds.has(move.entryId) && (move.newDate < semester.startDate || move.newDate > end))
+        // An empty date is a week kept empty by a weekly move.
+        .filter((move) => move.newDate && mineIds.has(move.entryId) && (move.newDate < semester.startDate || move.newDate > end))
         .map((move) => move.newDate));
       for (const date of outsideTerm) if (eventsBetween(user, date, date).some(sameActivity)) dates.push(date);
       dates.sort();
